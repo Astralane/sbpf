@@ -1,167 +1,142 @@
 # Peregrine (Tier 2) Implementation Guide
 
-This document explains how Peregrine works. It describes the three-tier execution stack, each component we built, why we designed it that way, and the measured results on Solana mainnet replay.
+This document explains how **Peregrine** (Tier 2 of the **Aviary** three-tier execution stack in `solana-sbpf`) works. It describes each component we built, why we designed it that way, how we extended it for **Agave 5.0 direct mapping** on `solana-sbpf 0.32.0`, and the measured results on both offline 100-slot replay and live Solana mainnet validator traffic.
 
 ---
 
 ## 1. What Peregrine Is
 
-Peregrine is the **Tier 2** feedback-guided speculative specializing JIT inside `solana-sbpf` (`src/condor/peregrine.rs`), completing a three-tier execution stack analogous to V8:
+Peregrine is the **Tier 2** feedback-guided speculative specializing JIT inside `solana-sbpf` (`src/aviary/peregrine.rs`), completing a three-tier execution stack analogous to V8:
 
 | Tier | Engine | V8 Analog | Compilation Model |
 |---|---|---|---|
 | **Tier 0** | **Parrot** | Sparkplug | Instant copy-and-patch baseline JIT (cold programs) |
-| **Tier 1** | **Condor** | Maglev | Whole-program static LLVM `-O2` JIT (warm programs, `>= 10M` CU) |
-| **Tier 2** | **Peregrine** | TurboFan | Per-`(discriminator, input-shape)` PGO specializing LLVM `-O3` JIT (hot handlers) |
+| **Tier 1** | **Condor** | Maglev | Async whole-program static LLVM `-O2` JIT (warm programs) |
+| **Tier 2** | **Peregrine** | TurboFan | Async per-`(discriminator, input-shape)` PGO specializing LLVM `-O3` JIT (hot handlers) |
 
-Peregrine watches hot programs while they run in Condor Tier 1, identifies the hottest instruction discriminators, traces a tiny 8-invocation sample window with the exact sBPF interpreter, and compiles a single-module LLVM `-O3` specialization for **only the hot functions** (`3%–40%` of the ELF) with:
+Peregrine watches hot programs while they run in Condor Tier 1, identifies the hottest compute-heavy instruction discriminators, traces a tiny 8-invocation sample window with the exact sBPF interpreter, and compiles a single-module LLVM `-O3` specialization off-thread for **only the hot functions** (`3%–40%` of the ELF) with:
 
-- **Input-shape entry guards** (`Exact`, `Prefix + FixedTail`, or `Disc`) and sound LLVM `llvm.assume` constant injection on `MM_INPUT_START`.
+- **Input-shape & Direct-Mapped entry guards** (`Exact`, `Prefix + FixedTail`, `Disc`, or Agave 5.0 `DirectMapped`) with sound `llvm.assume` constant injection on single-region inputs and full CoW safety on direct-mapped inputs.
 - **Profile-Guided Monomorphic Bucket Specialization** (TurboFan-style LoadIC/StoreIC for sBPF virtual memory) with disjoint `!alias.scope` / `!noalias` metadata per VM bucket.
-- **Cross-call `ptr` stack unification** (zero `inttoptr` on escaping V0 stack frames, constant `r10_init`, and invariant stack metadata so caller stack stores forward into inlined callees in registers).
+- **Cross-call `ptr` stack unification** (zero `inttoptr` on escaping stack frames, constant `r10_init`, and invariant stack metadata so caller stack stores forward into inlined callees in registers).
 - **Exact PGO `!prof` branch weights**, **`.rodata` constant folding**, and **zero-recompilation cold delegation** to Condor Tier 1 for unexecuted error/panic/rare functions.
 
-Like Condor Tier 1, Peregrine is **100% consensus-exact**. Every normal exit, syscall, CPI realloc, CU exhaustion, and runtime fault produces the exact same outcome, CU count, syscall count, log output, and account state as Parrot JIT and the sBPF interpreter.
+Like Condor Tier 1, Peregrine is **100% consensus-exact**. Every normal exit, syscall, CPI realloc, direct-mapping CoW clone, CU exhaustion, and runtime fault produces the exact same outcome, CU count, syscall count, log output, and account state as Parrot JIT and the sBPF interpreter.
 
 ---
 
-## 2. How Peregrine Integrates Into `solana-sbpf`
+## 2. How Peregrine Integrates Into `solana-sbpf 0.32.0`
 
-Peregrine lives primarily in `src/condor/peregrine.rs` and plugs into three existing files with minimal surface area:
+Peregrine lives in `src/aviary/peregrine.rs` and plugs into `src/aviary/mod.rs`, `src/aviary/condor.rs`, and `src/vm.rs`:
 
-### `src/condor/mod.rs` — Shared Lifter & Tier 1 Cold Delegation
-- Added `pub peregrine: peregrine::PeregrineSlot` inside `CondorSlot`.
-- Extended `CondorCtx` with two Tier 1 delegation fields (`17: tier1_fn_ptrs`, `18: tier1_call_reg_fn`). When Peregrine is enabled, Condor Tier 1 exports `@condor_fn_ptrs` (a table of every Tier 1 `@sbpf_fn_*` function pointer) and `@condor_call_reg_ptr` from shard 0, and saves its decoded metadata (`LiftedMeta`) on `CondorCompiled`.
-- Added optional `Option<&mut peregrine::PeregrineEmitCtx>` hooks in `emit_function()` and `emit_internal_call()` for `.rodata` constant folding, PGO branch weights, monomorphic bucket fast-paths, cross-call `ptr` stack unification, and cold Tier 1 delegation.
-- Enforced canonical bucket starts (`MM_STACK_START`, `MM_HEAP_START`, `MM_INPUT_START`) in `populate_regions_and_tlb()` (any non-canonical region falls back cleanly to `ctx.tlb`) and removed duplicate `CondorCtx` zeroing.
+### `src/aviary/mod.rs` — Unified Async Compiler Pool & Live A/B Router
+- Hosts the bounded `aviary-cc-*` background worker threads shared by Tier 1 (`CompileJob::Tier1`) and Tier 2 (`CompileJob::Tier2`).
+- `submit_tier2()` ships a `Send + 'static` `ProgramSnapshot`, `Arc<CondorSlot>`, `Arc<CondorCompiled>`, `PeregrineGuard`, and merged `PgoTrace` off the replay thread and atomically publishes the compiled specialization via `slot.peregrine.publish_spec(...)`.
+- Provides `select_ab_tier()` and `AviaryExecInfo` so Agave's `program-runtime/src/aviary_ab.rs` can benchmark Parrot T0, Condor T1, and Peregrine T2 simultaneously on live mainnet slots.
+
+### `src/aviary/condor.rs` — Shared Lifter & Tier 1 Cold Delegation
+- Embeds `pub peregrine: peregrine::PeregrineSlot` inside `CondorSlot` (stored as `Arc<CondorSlot>` on `Executable<C>`).
+- Extends `CondorCtx` with two Tier 1 delegation fields (`17: tier1_fn_ptrs`, `18: tier1_call_reg_fn`). When Peregrine is enabled, Condor Tier 1 exports `@condor_fn_ptrs` and `@condor_call_reg_ptr` from shard 0 and saves its decoded metadata (`LiftedMeta`) on `CondorCompiled`.
+- Exposes `Option<&mut peregrine::PeregrineEmitCtx>` hooks in `emit_function()` and `emit_internal_call()` for `.rodata` constant folding, PGO branch weights, monomorphic bucket fast-paths (gated by `allow_input_mono` for direct mapping), cross-call `ptr` stack unification, and cold Tier 1 delegation.
+- Enforces canonical bucket starts (`MM_STACK_START`, `MM_HEAP_START`, `MM_INPUT_START`) in `populate_regions_and_tlb()`.
 
 ### `src/vm.rs` — Three-Tier Dispatch Loop
-Inside `ExecutionMode::ParrotJit` in `EbpfVm::execute_program()`:
-1. **Tier 2 (Peregrine)**: If Condor Tier 1 is ready and Peregrine is enabled, call `executable.condor.peregrine.try_dispatch(...)`. On a guard match, invoke the specialized Tier 2 artifact directly.
-2. **PGO Sampling Window**: If a discriminator is currently sampling (8 invocations), `try_pgo_sample(...)` runs the exact `Interpreter::step()` loop to record hot functions, indirect call targets, branch counts, memory bucket profiles, and input shapes.
-3. **Tier 1 (Condor)**: Fall through to `condor_prog.invoke(...)` and record lightweight discriminator feedback outside `ProgramRunTimer`.
-4. **Tier 0 (Parrot)**: Run Parrot JIT for cold programs until they cross Condor's promotion threshold.
-
-### `crates/seashell-replay/src/condor_bench.rs` — 4-Way Benchmark & Warm Fidelity Pass
-- Added `PEREGRINE=1` mode, `PEREGRINE_SHAPE_REPORT=1` input-shape profiler, Peregrine specialization telemetry table, a full warm 38,628-tx Tier 2 fidelity pass (`[2b/3]`), and a same-process 4-way pinned timing harness comparing **Legacy JIT**, **Parrot (T0)**, **Condor (T0+T1)**, and **Peregrine (T0+T1+T2)** back-to-back.
+Inside `ExecutionMode::Jit` in `EbpfVm::execute_program()`:
+1. **Tier 2 (Peregrine)**: If Condor Tier 1 is ready, `ab_max_tier >= 2`, and Peregrine is enabled, call `executable.condor.peregrine.try_dispatch(...)`. On a guard match, invoke the specialized Tier 2 artifact directly and update lock-free per-spec `AtomicU64` hit counters.
+2. **PGO Sampling Window**: If a discriminator is currently sampling (default 8 invocations), `try_pgo_sample(...)` runs the exact `Interpreter::step()` loop to record hot functions, indirect call targets, branch counts, memory bucket profiles, and input shapes.
+3. **Tier 1 (Condor)**: Fall through to `condor_prog.invoke(...)`. Only if `peregrine.wants_feedback()` returns `true` (a 1-atomic-load lock-free gate that samples 1-in-8 during warmup and immediately returns `false` once `max_specs` is reached or on tiny-CU programs) does it extract the discriminator and record feedback.
+4. **Tier 0 (Parrot)**: Runs cold programs (and A/B baseline arms) until Condor promotes them.
 
 ---
 
 ## 3. End-to-End Tier 2 Lifecycle
 
-1. **Mainnet Feedback Collection (`FeedbackState`)**:
-   While a program runs in Tier 1, `fast_extract_disc()` parses the ABI::V1 header at `MM_INPUT_START` in ~15 ns (zero heap allocations, handles up to 255 accounts) to locate `ix_data_off`, `ix_data_len`, and the first 8 bytes of instruction data. `FeedbackState` auto-infers the program's discriminator width `W ∈ {0, 1, 4, 8}` (e.g., `1B` for SPL Token-2022 and Associated Token, `8B` for Anchor/DeFi programs, `0B` for empty-data instructions) and accumulates CU per discriminator.
-2. **Candidate Promotion**:
-   Once a program accumulates `PEREGRINE_PROG_CU` (default `8M` CU) in Tier 1 and a discriminator reaches `PEREGRINE_CAND_CU` (default `3M` CU) (up to `PEREGRINE_MAX_SPECS`, default `4` specs per program), `PeregrineSlot` opens an 8-call sampling window (`PEREGRINE_SAMPLE_CALLS = 8`).
+1. **Sampled Feedback Collection (`FeedbackState`)**:
+   While a program runs in Tier 1 (and `wants_feedback()` is true — 1-in-8 sampling in async production mode, scaling `(calls, cu)` by `8`), `fast_extract_disc_from_vm()` extracts the discriminator in O(1) (~3–15 ns, zero allocations) from either Agave 5.0's direct-mapped `vm.registers[2]` (`instruction_data_offset`) or a single-region `MM_INPUT_START` buffer. `FeedbackState` auto-infers discriminator width `W ∈ {0, 1, 4, 8}` (`1B` for SPL Token-2022 / Associated Token, `8B` for Anchor / DeFi programs, `0B` for empty-data instructions) and accumulates CU per discriminator.
+2. **Candidate Promotion & Tiny-CU Gate**:
+   Once a program accumulates `PEREGRINE_PROG_CU` and a discriminator reaches `PEREGRINE_CAND_CU` (with `>= 8%` CU share and **`>= 1,000` avg CU/call** in async mode, preventing ultra-tiny ~118-CU calls like SPL Token `Transfer` from paying unnecessary T2 dispatch/L1i overhead), `PeregrineSlot` opens an 8-call sampling window (`PEREGRINE_SAMPLE_CALLS`, overrideable via `AVIARY_T2_SAMPLE_CALLS`). Consistently tiny-CU programs (`>= 512` calls with `< 800` avg CU/call) flip `feedback_done = true` permanently so they pay zero feedback overhead.
 3. **Exact PGO Tracing (`try_pgo_sample`)**:
-   Over 8 matching invocations, Peregrine runs the exact `Interpreter::step()` loop (with zero modifications to `src/interpreter.rs`) and records:
+   Over 8 matching invocations, Peregrine runs the exact `Interpreter::step()` loop (zero modifications to `src/interpreter.rs`) and records:
    - `hot_fns`: exact set of internal functions entered.
    - `hot_call_reg_targets`: exact indirect `CALL_REG` targets taken.
    - `branch_counts`: exact `(taken, not_taken)` counts per conditional branch PC.
    - `mem_buckets`: per-PC `(bucket_bitmask, dynamic_count)` of every non-`r10` load and store.
-   - `ParsedInput`: full ABI::V1 header metadata across all 8 samples.
-4. **Invariant Guard Synthesis (`build_invariant_guard`)**:
-   Intersects the 8 `ParsedInput` samples to build the strongest sound entry guard (`Exact`, `Prefix + FixedTail`, or `Disc`). Each account field (`packed_hdr_u64`, `owner`, `rent_epoch`) is guarded independently so one varying field (such as a differing `rent_epoch` or signer flag) does not throw away fixed account offsets or `FixedTail` (`ix_data_off`, `ix_data_len`, `disc`, `program_id`).
-5. **Hot-Only Single-Module Compilation (`compile_peregrine_spec`)**:
-   Lifts **only `hot_fns`** into one LLVM module, runs `opt -passes=default<O3>` (or `O2` when `hot_fns > 160` to bound compile time and `.text` size on giant handlers) + `llc -O3 -mcpu=native` + `clang -shared`, opens it with `dlopen`, and publishes a new `Arc<PeregrineTable>` atomically into `PeregrineSlot::table_ptr` (retiring old tables safely without freeing in-flight code).
-6. **Lock-Free Steady-State Dispatch (`try_dispatch`)**:
-   Loads `table_ptr` (`Acquire`), runs `fast_dispatch_input_slice()` + `fast_extract_disc()`, checks the compact guard list (at most 4 specs), and invokes the matching `@condor_entry` directly. Any non-matching discriminator or non-standard shape falls through seamlessly to Condor Tier 1.
+   - `ParsedInput` (when single-region) or `DirectMapped` flag (when multi-region direct-mapped).
+4. **Invariant Guard Synthesis (`build_invariant_guard` / `GuardKind::DirectMapped`)**:
+   - On single-region inputs (`seashell-replay`), intersects the 8 `ParsedInput` samples to build the strongest sound entry guard (`Exact`, `Prefix + FixedTail`, or `Disc`) with independent per-account field guards.
+   - On Agave 5.0 multi-region direct-mapped inputs, synthesizes `GuardKind::DirectMapped` guarding `(ix_data_len, disc8)` directly via `r2`.
+5. **Async Hot-Only Single-Module Compilation (`compile_peregrine_spec_from_snapshot`)**:
+   On a background `aviary-cc-*` worker thread, lifts **only `hot_fns`** into one LLVM module, runs `opt -passes=default<O3>` (or `O2` when `hot_fns > 160` to bound compile time and `.text` size on giant handlers) + `llc -O3 -mcpu=native` + `clang -shared`, opens it with `dlopen`, and publishes a new `Arc<PeregrineTable>` atomically into `PeregrineSlot::table_ptr` (retiring old tables safely without freeing in-flight code). Once `specs.len() >= max_specs`, `feedback_done` flips to `true`.
+6. **O(1) Lock-Free Steady-State Dispatch (`try_dispatch`)**:
+   Loads `table_ptr` (`Acquire`). For `GuardKind::DirectMapped` (100% of Agave 5.0 specs), jumps straight to the O(1) direct-mapped path: verifies stack via `regions[2]` directly (no region scan), reads `ix_data_len` and `disc8` at `r2` from the last bucket-4 region, matches the compact guard list (at most 4 specs), and invokes `@condor_entry` directly. Hit accounting updates per-spec `AtomicU64` counters lock-free (syncing to the global telemetry vec only 1-in-256 hits).
 
 ---
 
-## 4. What We Built and Why (Key Optimizations & Lessons Learned)
+## 4. Key Optimizations & Architectural Decisions
 
-### 4.1 Why `inlinehint` on a 4-Way-Switch MMU Failed — and How PGO Monomorphic Bucket Specialization Solved It
+### 4.1 Agave 5.0 Direct-Mapping Support (`GuardKind::DirectMapped`)
+In Agave 5.0 (`program-runtime/src/serialization.rs`), program input bucket 4 (`MM_INPUT_START`) is **always** direct-mapped into multiple `MemoryRegion`s (serialized headers plus one region per account data buffer for copy-on-write mutation), and Agave passes `vm.registers[2] = instruction_data_offset` (the exact bucket-4 VM address of `instruction_data`, with `ix_data_len: u64` at `r2 - 8`).
 
-**What happened in Prototype 1**:
-- Our first Peregrine prototype tried to expose `ptr` + `!alias.scope` to LLVM by putting `inlinehint` on `@condor_load_*` / `@condor_store_*` containing a 4-way `switch` (`input`, `stack`, `heap`, `.rodata`).
-- That worked on tiny specs (`pfee`, `19` fns, `106 KB` `.text`, `3.39x`), but **bloated `.text` by 3x–4x** on big DeFi programs (`pAMM` hit `1.03 MB` per spec × 4 specs = `4.0 MB` — larger than all 787 Tier 1 functions combined!), thrashing L1i/L2 and causing regressions (`pAMM` `180 ms` → `320 ms`).
-- Switching the 4-way-switch MMU to `noinline` eliminated `.text` bloat, but introduced unpredictable branch mispredicts inside the shared 4-way `switch` AND prevented LLVM from seeing through `@condor_load_*` to propagate `llvm.assume` constants.
+- **Fast O(1) discriminator extraction (`fast_extract_disc_from_vm`)**: Reads `ix_data_len` at `r2 - 8` and up to 8 discriminator bytes at `r2` from the bucket-4 region containing `r2` (typically `regions.last()`), falling back to `single_input_region_slice` for non-direct-mapped harnesses.
+- **Sound CoW preservation (`allow_input_mono = false`)**: Because bucket 4 spans multiple `MemoryRegion`s (and writes to an account data buffer can trigger `TransactionContext::handle_access_violation` to clone an account CoW), `GuardKind::DirectMapped` sets `allow_input_mono = false` and omits single-region `llvm.assume` loads on `regions[4]`. All bucket-4 accesses route cleanly through `ctx.regions[4]` + `ctx.tlb` + `handle_access_violation`, while Peregrine still applies full PGO `hot_fns` `-O3` aggressive inlining, `!prof` branch weights, `.rodata` constant folding, cross-call `ptr` stack unification, monomorphic stack/heap/`.rodata` inline fast-paths, and Tier 1 cold delegation.
 
-**What we built instead (PGO Monomorphic Bucket Specialization)**:
-- In real Rust/Anchor/SPL Solana programs, nearly every hot `LDX`/`STX`/`ST` PC accesses **one single VM bucket** (`input`, `heap`, `stack`, or `.rodata`).
-- Using `PgoTrace::mem_buckets`, Peregrine specializes each hot monomorphic memory PC into a **tiny 1-bucket inline fast-path**:
-  ```llvm
-  ; Example: monomorphic Bucket 4 (input) load — ONE compare checks BOTH bucket AND bounds!
-  %off  = sub i64 %addr, 17179869184                 ; constant MM_INPUT_START (no ctx load!)
-  %lim  = call i64 @llvm.usub.sat.i64(i64 %lr, i64 7)
-  %ok   = icmp ult i64 %off, %lim                    ; wraps >= 2^32 for ANY other bucket!
-  br i1 %ok, label %hit, label %miss, !prof !1
-  hit:
-  %hptr = getelementptr inbounds i8, ptr %ha, i64 %off
-  %raw  = load i64, ptr %hptr, align 1, !alias.scope !14, !noalias !24
-  ```
-- **Why this single unsigned compare is 100% sound**: Every canonical VM bucket has `len <= 2^32`. If `%addr` belongs to any other bucket (`B' != B`), `%addr - (B << 32)` wraps to `>= 2^32 >= %lim` (and if bucket `B` is unmapped, `%lim == 0` so `ult 0` is always false), sending execution to the `cold` fallback (`noinline @condor_load_*` / `@condor_store_*`, which uses Condor Tier 1's fast single-indexed-lookup `regions[ridx]` table).
-- For stores, `%not_oom = icmp sge i64 %c1, 0` is combined via `and i1 %not_oom, %ok` into **one single fast-path branch**, preserving exact OOM semantics before every visible store.
-- **What LLVM `-O3` unlocks automatically**:
-  1. Disjoint `!alias.scope`/`!noalias` scopes (`!10` ctx, `!11` ro + `!invariant.load !30`, `!12` stk, `!13` heap, `!14` inp) let LICM hoist base pointers and region lengths out of loops into registers.
-  2. Constant `vm_start` (`2 << 32`, `3 << 32`, `4 << 32`) turns `[base + 0/8/16/24]` into disp8 addressing, merges adjacent bounds checks, and auto-vectorizes 32-byte Pubkey comparisons/copies into AVX2 instructions.
-  3. Bucket-4 loads at guarded offsets see `llvm.assume` constants directly in the IR, folding `deserialize()` headers, discriminator switches, and owner checks into compile-time constants.
-  4. Cold and polymorphic ops keep calling compact `noinline` `@condor_load_*` / `@condor_store_*` — zero `.text` bloat on cold paths.
+### 4.2 Profile-Guided Monomorphic Bucket Specialization
+In real Rust/Anchor/SPL Solana programs, nearly every hot `LDX`/`STX`/`ST` PC accesses **one single VM bucket** (`input`, `heap`, `stack`, or `.rodata`). Rather than inlining a bloated 4-way-switch MMU (which blew up `.text` 3x–4x on DeFi programs), Peregrine uses `PgoTrace::mem_buckets` to specialize each hot monomorphic memory PC into a tiny 1-bucket inline fast-path:
 
----
+```llvm
+; Example: monomorphic bucket load — ONE unsigned compare checks BOTH bucket AND bounds!
+%off  = sub i64 %addr, 17179869184                 ; constant bucket start (no ctx load!)
+%lim  = call i64 @llvm.usub.sat.i64(i64 %lr, i64 7)
+%ok   = icmp ult i64 %off, %lim                    ; wraps >= 2^32 for ANY other bucket!
+br i1 %ok, label %hit, label %miss, !prof !1
+hit:
+%hptr = getelementptr inbounds i8, ptr %ha, i64 %off
+%raw  = load i64, ptr %hptr, align 1, !alias.scope !14, !noalias !24
+```
 
-### 4.2 Sound `llvm.assume` Input Specialization
+- **Why 100% sound**: Every canonical VM bucket has `len <= 2^32`. Any address from another bucket wraps `%off >= 2^32 >= %lim` (and unmapped buckets have `%lim == 0`), cleanly taking the `cold` `noinline` `@condor_load_*` / `@condor_store_*` fallback. Stores combine `%not_oom = icmp sge i64 %c1, 0` via `and i1 %not_oom, %ok` to preserve exact OOM semantics before every visible store.
+- **What LLVM `-O3` unlocks**: Disjoint `!alias.scope`/`!noalias` per bucket (`!10` ctx, `!11` ro + `!invariant.load`, `!12` stk, `!13` heap, `!14` inp) enables LICM hoisting of base pointers/lengths, disp8 addressing, merged bounds checks, and AVX2 vectorization of 32-byte Pubkey comparisons/copies. Cold and polymorphic ops stay compact `noinline` calls.
 
-**What we did**:
-- At `@condor_entry`, after `try_dispatch()` verifies the `PeregrineGuard` bytes on `MM_INPUT_START`, Peregrine emits:
-  - `llvm.assume(r4.vm_start == MM_INPUT_START)`, `llvm.assume(r4.len_r >= min_buf_len)`, `llvm.assume(r4.len_w >= min_buf_len)`.
-  - `llvm.assume(load %inp[off] == const)` for every guarded field (`num_accounts`, account `dup`/flags/`owner`/`data_len`/`rent_epoch`, `ix_data_len`, discriminator bytes, and `program_id`).
-  - Constant `r1 = MM_INPUT_START` passed into `@sbpf_fn_<entry_pc>`.
+### 4.3 Sound `llvm.assume` Input Specialization (Single-Region Guards)
+On single-region guards (`Exact`, `Prefix + FixedTail`, `Disc`), `@condor_entry` emits `llvm.assume` assertions for `r4.vm_start == MM_INPUT_START`, `r4.len_{r,w} >= min_buf_len`, and every guarded header/discriminator/owner/`program_id` byte — deliberately **without** `!invariant.load` so any subsequent store or syscall/CPI soundly invalidates the assumed value in LLVM MemorySSA/GVN while folding read-only deserialization and dispatch beforehand.
 
-**Why it is 100% sound even for writable accounts (`set_data_len`, lamport updates, data mutations)**:
-- We deliberately do **not** mark bucket 4 loads as `!invariant.load`.
-- Under LLVM's MemorySSA and GVN rules, `load + llvm.assume(icmp eq ...)` on a writable pointer `%inp` only asserts the value **at entry before any store**. Any subsequent store to `%inp` (or any `@condor_syscall` / CPI) kills the assumed value for later loads, while LLVM forwards the entry constant through all read-only deserialization, discriminator dispatch, and owner validation code beforehand — emitting **zero** machine instructions for the assume loads themselves.
+### 4.4 Cross-Call `ptr` Stack Unification
+In `solana-sbpf 0.32.0` (flat contiguous stack for all versions), `verify_stack_for_peregrine()` checks `r10 == MM_STACK_START + stack_frame_size` and writable `regions[2]` (`len >= max_call_depth * stack_frame_size`) in O(1). `emit_function()` then computes `%host_r10 = getelementptr inbounds i8, ptr %s2_ha, i64 %hoff` directly from `ctx.regions[2].host_addr` (zero `inttoptr`, identical SSA base pointer as monomorphic bucket-2 accesses, `!invariant.load`) and derives virtual `r10` from a compile-time constant. When LLVM inlines a callee receiving `r1 = r10 - k`, stack bounds checks fold away and caller stack stores forward directly into the inlined callee in registers.
+
+### 4.5 Hot-Only Lifting, Cold Delegation & Large-Spec Guard
+- Lifts only `hot_fns` (`3%–20%` of typical DeFi binaries), keeping average Tier 2 compile time at **`~4.6–4.9 s`** while enabling full cross-function `-O3` inlining across the hot call graph.
+- Unexecuted cold functions delegate via `ctx.tier1_fn_ptrs[func_idx]` (`call fastcc ... cold`), and unseen `CALL_REG` targets delegate to `ctx.tier1_call_reg_fn`.
+- Specs with `> 160` hot functions automatically drop from `O3` to `O2` to cap `.text` footprint and compile latency.
 
 ---
 
-### 4.3 Cross-Call `ptr` Stack Unification (Round 2)
+## 5. Verification & Benchmark Results
 
-**What we did**:
-- In Condor Tier 1, 80%–93% of Rust functions have `r10_escapes = true` (because they pass stack pointers like `r1 = r10 - 64` to helpers), and `%host_r10` was materialized via `inttoptr i64 (ctx.stack_host_base + (depth + 1) * 4096) to ptr`, while virtual `r10` loaded `ctx.r10_init` dynamically.
-- In Peregrine Tier 2, `fast_dispatch_input_slice()` verifies in one pass that `vm.registers[10] == MM_STACK_START + stack_frame_size` and `regions[2]` is mutable with `len >= max_call_depth * stack_frame_size`.
-- `emit_function()` then:
-  1. Computes `%host_r10 = getelementptr inbounds i8, ptr %s2_ha, i64 %hoff` directly from `ctx.regions[2].host_addr` (zero `inttoptr`, exact same SSA base pointer as monomorphic bucket-2 accesses, tagged `!invariant.load !30`).
-  2. Computes virtual `r10 = (MM_STACK_START + stack_frame_size) + depth * stack_frame_bump` from a compile-time constant.
-  3. Assumes `regions[2].len_{r,w} >= max_call_depth * stack_frame_size` at `@condor_entry`.
+### 5.1 Live Agave 5.0 Mainnet Validator A/B (`GuardKind::DirectMapped`)
+Measured live on **Solana mainnet tip** via `agave-validator --experimental-parrot-jit` (`solana-sbpf 0.32.0`, branch `aviary/0.32`, AMD EPYC 9275F, LLVM 18.1.3, `AVIARY_AB_MODE=call`, `AVIARY_AB_TIERS=0,1,2`, `AVIARY_MAX_T1_PROGRAMS=64`, `AVIARY_COMPILE_THREADS=6`) over **13.7 minutes** (**10,930,176 invocations**, **211.9B CU** across **1,392 programs**, self-execution `this_call_ns` excluding nested CPIs):
 
-**Why it matters**:
-- When LLVM inlines a callee receiving `r1 = r10 - k` from its caller, `%off = (0x2_0000_1000 + depth * 8192 - k) - 0x2_0000_0000` folds to a constant, the V0 gapped-stack gap check and bounds check fold to `true` (deleted), and `%hptr` matches the caller's `%host_r10 - k` pointer identically — enabling **cross-call store-to-load forwarding and dead store elimination in registers**.
+- **Consensus & compiler pool**: **0 dead slots**, **0 bank hash mismatches**, **0 failed T2 compiles** (`132` T2 specs ready at `4.84 s` avg, `0` dropped telemetry batches).
 
----
+| Live Mainnet Cohort | Parrot T0 (`ns/1kCU`) | Condor T1 (`ns/1kCU`) | **Peregrine T2 (`ns/1kCU`)** | **T2 vs T0** | **T2 vs T1** |
+|---|---:|---:|---:|---:|---:|
+| **Whole-chain** (1,392 progs, 70.7B CU/arm) | 2,758.7 | 1,592.1 | **1,506.6** | **1.83x** | **1.06x** |
+| **Promoted T1+** (62 progs, 61.4B CU/arm) | 2,707.7 | 1,364.8 | **1,265.8** | **2.14x** | **1.08x** |
+| **Peregrine T2+** (T2 progs, 36.4B CU/arm) | 2,564.6 | 1,335.6 | **1,158.3** | **2.21x** | **1.15x** |
+| **Pure T2 Hits** (`74.4%` calls, `92.9%` CU, 33.8B CU) | 2,564.6 | 1,335.6 | **1,069.1** | **2.40x** | **1.25x** |
 
-### 4.4 Hot-Only Lifting + Zero-Recompilation Cold Delegation to Condor Tier 1
+**Highlighted live mainnet programs & exact matched `(Program, Discriminator)` A/B wins**:
+- `zod11Jzp72T6` (98.8B CU): Parrot `2,110.4` → Condor T1 `997.5` (`2.12x`) → **Peregrine T2 `866.7` (`2.43x` vs T0, `1.15x` vs T1)**
+- `ATokenGPvb` (`disc=01`, 1.12B CU): Parrot `4,597.2` → Condor T1 `2,339.9` (`1.96x`) → **Peregrine T2 `1,987.4` (`2.31x` vs T0, `1.18x` vs T1)**
+- `pAMMBay6oc` (`disc=33e685a4017f83ad`, Pump AMM `sell`): Parrot `3,693.0` → Condor T1 `1,698.3` (`2.17x`) → **Peregrine T2 `1,442.6` (`2.56x` vs T0, `1.18x` vs T1)**
+- `pAMMBay6oc` (`disc=c2ab1c46684d5b2f`, Pump AMM `buy`): Parrot `4,235.9` → Condor T1 `1,797.8` (`2.36x`) → **Peregrine T2 `1,613.0` (`2.63x` vs T0, `1.11x` vs T1)**
+- `KLend2g3cP87` (Kamino Lend): Parrot `2,605.8` → Condor T1 `1,145.3` (`2.28x`) → **Peregrine T2 `993.7` (`2.62x` vs T0, `1.15x` vs T1)**
 
-**What we did**:
-- Peregrine lifts only the functions actually reached during the 8-sample trace (`hot_fns`: e.g. `19/586 = 3%` on `pfee`, `33/544 = 6%` on `TokenzQd`, `128/787 = 16%` on `pAMM`).
-- Every direct call to a cold function (`!hot_fns.contains(target)`) loads `ctx.tier1_fn_ptrs[func_idx]` and emits `call fastcc %FnRet %fn(...) cold`.
-- Every `CALL_REG` switches over `hot_call_reg_targets` as direct local calls and delegates unseen targets to `ctx.tier1_call_reg_fn` (`cold`).
+*(Note: the run above preceded commit `7db080b`, which subsequently eliminated the 3× region-scan dispatch, global T2 hit mutex, and tiny-CU feedback overhead — and bumped `AVIARY_MAX_T1_PROGRAMS=200` with `AVIARY_AB_MODE=window` for zero I-cache cross-tier thrashing.)*
 
-**Why we did it**:
-- Single-module `-O3` on a `250k–400k` instruction DeFi binary would take 30–60+ seconds. Lifting only the 3%–20% hot slice keeps average Tier 2 compile time at **`4.6 s`** while letting LLVM inline aggressively across the entire hot call graph in one module — with 100% sound fallback to already-compiled Tier 1 native code if an uncommon error path executes later.
+### 5.2 Offline 100-Slot 4-Way Benchmark (`seashell-replay`, `solana-sbpf 0.28.0`)
+Single-core pinned (`CONDOR_PIN_CORE=12`) 3-round p50 replay of 100 consecutive mainnet slots (`470154817..=470154916`, **38,628 transactions**, **539 programs / 527 invoked**, **47,198 accounts**, `promote_cu = 10M`, `PEREGRINE_PROG_CU = 8M`, `PEREGRINE_CAND_CU = 3M`, `PEREGRINE_MAX_SPECS = 4`):
 
----
-
-### 4.5 PGO Hotness Thresholding and Large-Spec Guard
-
-- `PgoTrace::mem_buckets` tracks dynamic hit counts alongside bucket bitmasks. In large functions (`> 40` basic blocks), Peregrine only inlines non-input monomorphic accesses that executed multiple times (`>= 2` for flat buckets, `>= 4` for V0 gapped stack).
-- Specs with `> 160` hot functions automatically compile with `opt -passes=default<O2>` instead of `O3`. This cut giant specs like `DF1ow` from `2.14 MB / 20.5 s` down to `1.40 MB / 12.7 s` while keeping normal hot specs on `-O3`.
-
----
-
-## 5. Verification and Mainnet 4-Way Benchmark Results
-
-All measurements below come from a single same-process 4-way benchmark run of `seashell-replay condor` on 100 consecutive mainnet slots (`470154817..=470154916`, **38,628 transactions**, **539 programs / 527 invoked**, **47,198 accounts**, `promote_cu = 10,000,000`, `PEREGRINE=1`, `PEREGRINE_PROG_CU=8,000,000`, `PEREGRINE_CAND_CU=3,000,000`, `PEREGRINE_MAX_SPECS=4`) on an idle AMD EPYC 9275F (24c/48t, Zen 5, LLVM 18.1.3), pinned to core 12 (`CONDOR_PIN_CORE=12`) across **3 measured rounds (p50)**.
-
-### Fidelity vs. Parrot JIT (Cold-Start + Full Warm Tier 2 Pass)
-- Differing outcomes / `InstructionError`: **`0`**
-- Differing CU counts: **`0`**
-- Differing syscall counts: **`0`**
-- Differing logs: **`0`**
-- Final 47,198-account state hash: **EXACT MATCH** (`0xfe656fd392b00e77`)
-- Online promotion: **`28 / 28`** Tier 1 programs + **`44`** Peregrine Tier 2 specs across **20** hot programs (**`0` compile failures/timeouts**, avg `4.64 s/spec`, capturing **`75.5%`** of all Tier 1 CUs / **`2,485.1M`** CU).
-
-### Aggregate 4-Way Execution Results (3-Round p50)
+- **Fidelity vs. Parrot JIT (cold + full warm T2 pass)**: `0` outcome/error diffs, `0` CU diffs, `0` syscall diffs, `0` log diffs, exact 47,198-account state hash (`0xfe656fd392b00e77`), `28/28` T1 + `44` T2 specs across 20 programs (`0` failures, avg `4.64 s/spec`, `75.5%` of T1 CU).
 
 | Scope | Legacy JIT | Parrot (T0) | Condor (T0+T1) | **Peregrine (T0+T1+T2)** | **T2 vs T0** | **T2 vs Legacy** | **T2 vs T1** |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -171,8 +146,6 @@ All measurements below come from a single same-process 4-way benchmark run of `s
 | **SBPF V0 instructions (174,416 runs)** | 2,293.1 ms | 2,715.4 ms | 1,291.0 ms | **1,074.1 ms** | **2.53x** | **2.13x** | **1.20x** |
 | **SBPF V3 instructions (17,024 runs)** | 262.4 ms | 274.3 ms | 166.3 ms | **160.3 ms** | **1.71x** | **1.64x** | **1.04x** |
 | **Total execution (insns + syscalls)** | 4,400.4 ms | 4,871.8 ms | 3,261.7 ms | **3,047.2 ms** | **1.60x** | **1.44x** | **1.07x** |
-
-### Per-Program 4-Way Results (Top Peregrine Tier 2 Programs, 3-Round p50 Instruction Time)
 
 | Program | Ver | Runs | Legacy JIT | Parrot (T0) | Condor (T1) | **Peregrine (T2)** | **T2 vs T0** | **T2 vs Legacy** | **T2 vs T1** |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -197,20 +170,19 @@ All measurements below come from a single same-process 4-way benchmark run of `s
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PEREGRINE=1` | off | Enable Peregrine Tier 2 feedback, PGO sampling, and specialization |
-| `PEREGRINE_PROG_CU` | `8000000` | Minimum Tier 1 CUs before a program considers Tier 2 promotion |
-| `PEREGRINE_CAND_CU` | `3000000` | Minimum CUs for a single discriminator to trigger PGO sampling |
-| `PEREGRINE_MAX_SPECS` | `4` | Maximum Tier 2 specializations compiled per program |
-| `PEREGRINE_SAMPLE_CALLS` | `8` | Interpreter PGO sample count per candidate discriminator |
+| `AVIARY=1` | off | Enable Condor T1 + Peregrine T2 + async background compiler pool |
+| `AVIARY_T2_PROMOTE_CU` | `3000000` (prog `2×`) | Minimum Tier 1 CUs for a single discriminator to trigger PGO sampling |
+| `AVIARY_T2_PROMOTE_CALLS` | `32` | Minimum calls before a discriminator is eligible for Tier 2 promotion |
+| `AVIARY_T2_MAX_SPECS` | `4` | Maximum Tier 2 specializations compiled per program |
+| `AVIARY_T2_SAMPLE_CALLS` | `8` | Interpreter PGO sample count per candidate discriminator |
 | `PEREGRINE_MONO_MEM` | `1` | Set to `0` to disable PGO monomorphic bucket inline fast-paths |
-| `PEREGRINE_INLINE_V0_STK` | `1` | Set to `0` to disable inline V0 gapped-stack monomorphic fast-paths |
 | `PEREGRINE_OPT_LEVEL` | `O3` (`O2` if `>160` fns) | Override LLVM `opt` pipeline level for Tier 2 modules |
-| `PEREGRINE_SHAPE_REPORT=1` | off | Print mainnet ABI::V1 discriminator and account-shape coverage stats |
+| `PEREGRINE_SHAPE_REPORT=1` | off | Print ABI::V1 discriminator and account-shape coverage stats |
 
 ---
 
-## 7. What Remains for Production Hardening (Stage 3)
+## 7. What Remains for Production Hardening
 
-- **Asynchronous background compilation**: Move both Condor Tier 1 and Peregrine Tier 2 LLVM compilations off replay threads into a background `seccomp-bpf` worker pool so slot replay never pauses during promotion.
-- **W^X arena & relocation validator**: Return plain relocatable `.o` bytes from the worker, validate relocations against an explicit allowlist, install into a strict `PROT_READ | PROT_EXEC` arena (replacing `dlopen`), and publish into Agave's `ProgramCache` via `ArcSwap`.
-- **Optional feedback-vector persistence**: Cache hot discriminator specs keyed by `(program_elf_hash, disc, guard_hash)` across validator restarts so hot mainnet programs start in Tier 2 immediately.
+- **Out-of-process `seccomp-bpf` compiler worker + W^X code arena**: Return plain relocatable `.o` bytes from a sandboxed worker, validate relocations against an explicit allowlist, and install into a strict `PROT_READ | PROT_EXEC` arena (replacing `dlopen`).
+- **Direct-mapped `ix_data` constant folding**: Under `GuardKind::DirectMapped`, add sound `llvm.assume` propagation for the guarded discriminator bytes at `r2` (and immutable `ix_data_len` at `r2 - 8`) to unlock even stronger dead-handler pruning on Agave 5.0 direct-mapped programs.
+- **Persistent specialization cache**: Cache compiled T1/T2 specs keyed by `(program_elf_hash, disc, guard_hash)` across validator restarts so hot mainnet programs boot straight into Tier 2.

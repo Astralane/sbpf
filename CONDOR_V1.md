@@ -1,231 +1,139 @@
-# Condor v1 Implementation Guide
+# Condor (Tier 1) Implementation Guide
 
-This document explains how Condor v1 works. It describes each part we built, why we built it that way, and the measured effect on Solana mainnet replay.
-
----
-
-## 1. What Condor v1 Is
-
-Condor v1 is a two-tier execution engine inside `solana-sbpf` (`src/condor/mod.rs`).
-
-- **Tier 0 (Parrot JIT)** runs cold programs immediately with fast compile time.
-- **Tier 1 (Condor LLVM JIT)** compiles hot verified sBPF bytecode (`v0` to `v4`) into native x86-64 machine code with LLVM 18 (`opt -O2` and `llc -O2`).
-
-Condor v1 promotes a program automatically during execution when that program exceeds a compute-unit (CU) threshold (default in replay evaluation: `10,000,000` CUs).
-
-Condor v1 is **consensus-exact on its own**. It does not pause mid-program to hand off a trap to Parrot. Every normal exit, syscall, CU exhaustion, and runtime fault returns the exact same result, CU count, log output, and account state as Parrot JIT and the sBPF interpreter.
-
-Condor v1 does **not** yet include:
-- Tier 2 speculative specialization per instruction discriminator or account shape.
-- An out-of-process `seccomp-bpf` compiler worker with a custom W^X code arena (v1 runs `opt`, `llc`, and `clang -shared` as subprocesses and loads the result with `dlopen`).
+This document explains how **Condor** (Tier 1 of the **Aviary** three-tier execution stack in `solana-sbpf`) works. It describes each component we built, why we designed it that way, how it integrates with `solana-sbpf 0.32.0` and live **Agave 5.0** mainnet replay, and the measured results on both offline 100-slot replay and live mainnet validator traffic.
 
 ---
 
-## 2. How Condor v1 Integrates Into `solana-sbpf`
+## 1. What Condor Is
 
-We kept changes outside `src/condor/mod.rs` small and isolated to four files.
+Condor is the **Tier 1** whole-program static LLVM `-O2` JIT inside `solana-sbpf` (`src/aviary/condor.rs`), sitting between **Parrot** (Tier 0 baseline JIT) and **Peregrine** (Tier 2 PGO specializing JIT; see `PEREGRINE.md`):
 
-### `src/elf.rs` — Per-Executable Promotion Slot
-- **What we did**: Added `pub condor: CondorSlot` to `Executable<C>`. `CondorSlot` holds atomic heat counters (`cum_cu`, `calls`), a state byte (`COLD`, `READY`, `FAILED`), and a lock-free `AtomicPtr<CondorCompiled>`.
-- **Why we did it**: Every hot-path dispatch only executes one `Acquire` pointer load. It takes no mutex lock during steady-state execution.
+- **Tier 0 (Parrot JIT)** runs cold programs immediately with instant compile time.
+- **Tier 1 (Condor LLVM JIT)** compiles hot verified sBPF bytecode (`v0` to `v4`) asynchronously in the background into native x86-64 machine code with LLVM 18 (`opt -O2` and `llc -O2 -mcpu=native`).
+- **Tier 2 (Peregrine LLVM JIT)** further specializes the hottest instruction discriminators of Tier 1 programs with PGO `-O3` (see `PEREGRINE.md`).
+
+Condor promotes a program automatically during execution when it crosses a compute-unit (CU) threshold (configurable via `AVIARY_PROMOTE_CU`; default `5,000,000` CU in live Agave, `10,000,000` CU in offline `seashell-replay` evaluation).
+
+Condor is **consensus-exact on its own**. It does not pause mid-program to hand off a trap to Parrot. Every normal exit, syscall, CPI realloc, CU exhaustion, and runtime fault returns the exact same result, CU count, log output, and account state as Parrot JIT and the sBPF interpreter.
+
+Condor does **not** yet include:
+- Out-of-process `seccomp-bpf` sandboxing and a custom W^X relocatable `.o` code arena (currently compiles via `opt`/`llc`/`clang -shared` subprocesses on dedicated background worker threads and loads via `dlopen`).
+
+---
+
+## 2. How Aviary / Condor Integrates Into `solana-sbpf 0.32.0`
+
+All Aviary code lives under `src/aviary/`:
+- `src/aviary/mod.rs` — Unified lazy `OnceLock` env-var configuration (`AVIARY=1`), bounded asynchronous background compiler worker pool (`aviary-cc-*`), `Arc`-safe promotion budgeting (`max_t1_programs`), live A/B tier router (`call` / `window` / `off`), and thread-local `AviaryExecInfo` metadata for Agave.
+- `src/aviary/condor.rs` — Tier 1 `ProgramSnapshot`, sBPF lifter, CFG compaction, interprocedural ABI liveness, sharded LLVM IR emitter, and `CondorSlot` / `CondorCompiled` runtime.
+- `src/aviary/peregrine.rs` — Tier 2 feedback vector, 8-sample PGO tracer, `DirectMapped` + single-region guards, and hot-only `-O3` compiler.
+
+Changes outside `src/aviary/` remain minimal across five files:
+
+### `src/lib.rs`
+- Exposes `pub mod aviary;` on `cfg(all(not(target_os = "windows"), target_arch = "x86_64"))`.
+
+### `src/elf.rs` — `Arc`-Backed Per-Executable Promotion Slot
+- **What we did**: Added `pub condor: Arc<crate::aviary::condor::CondorSlot>` to `Executable<C>`. `CondorSlot` holds atomic heat counters (`cum_cu`, `calls`), an atomic state machine (`SLOT_COLD` → `SLOT_COMPILING` → `SLOT_READY` / `SLOT_FAILED`), a lock-free `AtomicPtr<CondorCompiled>`, and the embedded `peregrine::PeregrineSlot`.
+- **Why `Arc`**: In live Agave validators, `ProgramCache` can evict or replace an `Executable` while a background worker thread is mid-compilation. Holding an `Arc<CondorSlot>` clone in the compile job guarantees memory safety without blocking replay or holding references to `Executable<C>`. Every hot-path dispatch still executes only one `Acquire` pointer load (zero mutexes).
 
 ### `src/memory_region.rs` — Mapping Generation Counter
-- **What we did**: Added a monotonic `generation: u64` counter to `MemoryMapping`. `get_regions_mut()` and `replace_region()` increment this counter. `generation()` exposes it inline.
-- **Why we did it**: Most syscalls (such as `sol_log_*`, `sol_memcpy_`, or hash syscalls) do not change VM memory regions. Condor caches the region table and software TLB across syscalls and only rebuilds them when `generation()` changes.
+- **What we did**: Added a monotonic `generation: u64` counter to `MemoryMapping`. `get_regions_mut()` and `replace_region()` increment it; `generation()` exposes it inline.
+- **Why**: Most syscalls (`sol_log_*`, `sol_memcpy_`, hash syscalls) do not modify VM memory regions. Condor caches the flat region table and software TLB across syscalls and only rebuilds them when `generation()` changes (e.g., CPI account realloc / direct-mapping CoW replacement).
 
-### `src/vm.rs` — Dispatch and Online Promotion
-- **What we did**: Updated `ExecutionMode::ParrotJit` in `EbpfVm::execute_program()`. If Condor is enabled and `executable.condor.get_compiled_ref()` returns `Some`, the VM calls `condor_prog.invoke(executable, self)`. Otherwise, the VM runs Parrot JIT and then calls `executable.condor.record_parrot_and_maybe_promote(executable, instruction_count)`.
-- **Why we did it**: Cold programs pay zero LLVM compile time. Hot programs switch to Tier 1 on the next invocation after crossing the CU threshold.
+### `src/vm.rs` — Three-Tier Dispatch, Async Promotion & Live A/B Hooks
+- **What we did**: Inside `ExecutionMode::Jit` in `EbpfVm::execute_program()`, Aviary checks `executable.condor.get_compiled_ref()`. When ready, it queries `aviary::select_ab_tier()` (always `2` in production `ab_mode=off`, or rotating across `AVIARY_AB_TIERS` in live A/B benchmarking) and dispatches to Peregrine T2, PGO sampling, Condor T1, or Parrot T0. Cold programs run Parrot T0 and call `CondorSlot::record_parrot_and_maybe_promote()` to trigger non-blocking background compilation once thresholds are met. After execution, `aviary::set_last_exec_info(...)` publishes lightweight TLS metadata consumed by Agave's `program-runtime/src/aviary_ab.rs`.
 
-### `crates/seashell-replay/src/condor_bench.rs` — Mainnet Evaluation Harness
-- **What we did**: Added the `seashell-replay condor` command to replay 100 consecutive mainnet slots (`470154817..=470154916`, 38,628 transactions, 539 programs, 47,198 accounts). It compares Legacy JIT, Parrot JIT, and Condor on both speed and exact output.
-- **Why we did it**: Synthetic microbenchmarks hide large-ELF compile blowups, gapped stack bugs, and rare ABI edge cases. Full mainnet differential testing caught every bug before we trusted any speedup number.
+### Agave Integration (`/home/ubuntu/dev/agave`)
+- `Cargo.toml`: patches `solana-sbpf = { path = "/home/ubuntu/dev/sbpf" }` under `[patch.crates-io]`.
+- `program-runtime/src/aviary_ab.rs` & `program-runtime/src/vm.rs`: zero-contention TLS-batched live A/B reporter (`AVIARY_AB_DIR`) measuring Agave's exact `this_call_ns` (self-execution time excluding nested CPIs) and atomically flushing `report_latest.txt` and `report_latest.json`.
 
 ---
 
 ## 3. End-to-End Compilation and Execution Flow
 
-When a program crosses the CU threshold:
+When a program crosses `AVIARY_PROMOTE_CU` / `AVIARY_PROMOTE_CALLS`:
 
-1. **Decode (`decode_program`)**: Read verified sBPF instructions into `Vec<Option<DecodedInsn>>`, handling 2-slot `LDDW` instructions and SBPF `v0`–`v4` differences.
-2. **Discover functions (`lift_executable`)**: Find all reachable function entry PCs.
-3. **Compact CFGs (`find_noreturn_functions`, `analyze_function`)**: Find transitive noreturn panic wrappers, build per-function basic blocks, and run stack escape + must-init analysis.
-4. **Analyze ABI (`analyze_calling_conventions`)**: Run interprocedural backward liveness to compute exact live inputs and extra return registers per function.
-5. **Emit LLVM IR (`emit_ir_preamble`, `emit_function`, `emit_entry_wrapper`)**: Emit compact textual LLVM 18 IR split into contiguous PC-order shards for large programs.
-6. **Compile and load (`compile_executable`)**: Run `opt -O2` and `llc -O2 -mcpu=native` in parallel across shards, link one `.so` with `clang -shared`, open it with `dlopen`, resolve `condor_entry`, and publish the pointer into `CondorSlot`.
-7. **Execute (`CondorCompiled::invoke`)**: Fill `CondorCtx` on the Rust stack (region table, TLB, initial CU meter, stack host base, trampoline function pointers), call `condor_entry(ctx, r1..r5)`, and write back `vm.due_insn_count` and `vm.program_result`.
+1. **Zero-Stall Snapshot (`ProgramSnapshot::from_executable`)**: On the replay thread (`< 100 µs`), copy `.text`, `.rodata`, syscall hashes, `SBPFVersion`, `Config`, and `entry_pc` into a `Send + 'static` `ProgramSnapshot`, transition `CondorSlot` from `SLOT_COLD` → `SLOT_COMPILING`, and enqueue a `CompileJob::Tier1` onto the bounded `aviary-cc-*` worker pool (channel cap `128`). Replay continues uninterrupted in Parrot T0 while LLVM compiles off-thread. (Synchronous mode `AVIARY_ASYNC=0` remains available for deterministic tests and offline benches.)
+2. **Decode (`decode_program`)**: Read verified sBPF instructions into `Vec<Option<DecodedInsn>>`, handling 2-slot `LDDW` instructions and SBPF `v0`–`v4` semantics.
+3. **Discover functions (`lift_snapshot`)**: Find all reachable function entry PCs.
+4. **Compact CFGs (`find_noreturn_functions`, `analyze_function`)**: Find transitive noreturn panic wrappers, build per-function basic blocks, and run stack escape + must-init analysis.
+5. **Analyze ABI (`analyze_calling_conventions`)**: Run interprocedural backward liveness to compute exact live inputs and extra return registers per function.
+6. **Emit LLVM IR (`emit_ir_preamble`, `emit_function`, `emit_entry_wrapper`)**: Emit compact textual LLVM 18 IR split into contiguous PC-order shards for large programs.
+7. **Compile and publish (`compile_snapshot`)**: Run `opt -O2` and `llc -O2 -mcpu=native` in parallel across shards (capped at `(avail / (workers * 2)).clamp(2, 6)` shards per job in async mode so background compilation never starves Agave replay threads), link one `.so` with `clang -shared`, `dlopen` it, resolve `condor_entry`, and atomically publish `CondorCompiled` into `CondorSlot` (`SLOT_READY`).
+8. **Execute (`CondorCompiled::invoke`)**: Fill `CondorCtx` on the Rust stack (region table, TLB, initial CU meter, stack host base, trampoline pointers), call `condor_entry(ctx, r1..r5)`, and write back `vm.due_insn_count` and `vm.program_result`.
 
 ---
 
-## 4. What We Built and Why (Design Choices and Fixes)
-
-This section explains the specific engineering changes that took Condor v1 from an early `1.44x` prototype (with 3 compile timeouts and a 1-CU soundness bug) to a clean `2.04x` whole-chain / `2.82x` promoted engine with `0` diffs.
+## 4. Key Design Choices & Fixes
 
 ### 4.1 Reachable Function Discovery and Transitive `#[noreturn]` CFG Compaction
+- `lift_snapshot()` collects only `entry_pc`, internal `CALL_IMM` targets, and (if the program uses `CALL_REG`) `.text`-aligned pointers found in `LDDW` immediates and `.rodata`.
+- `find_noreturn_functions()` runs a fixed-point pass marking internal functions that cannot reach `EXIT` or a returning call (Rust panic wrappers have no trailing `EXIT`), stopping CFG fallthrough past every panic site.
+- **Measured effect**: `TokenzQd` basic-block duplication dropped from `7.27x` to `1.01x` (`.text` `7.3 MB` → `1.08 MB`, compile `13.8 s` → `2.3 s`), and `JUP6` / `Etrn` / `LBUZ` compile times dropped by `85%–93%`, eliminating all 60-second timeouts.
 
-**What we did**:
-- Stopped lifting every symbol in `executable.get_function_registry()`. Instead, `lift_executable()` collects only `entry_pc`, internal `CALL_IMM` targets, and (if the program uses `CALL_REG`) `.text`-aligned pointers found in `LDDW` immediates and `.rodata`.
-- Stopped basic-block fallthrough after `abort` and `sol_panic_` syscalls.
-- Added `find_noreturn_functions()`: a fixed-point pass that marks an internal function as noreturn when none of its paths can reach `EXIT` or a returning call. `analyze_function()` then stops CFG fallthrough after any `CALL_IMM` to a noreturn function.
+### 4.2 Three-Tier Stack Handling (`solana-sbpf 0.32.0` Flat Contiguous Stack)
+In `solana-sbpf 0.32.0`, stack frame gaps were removed across all SBPF versions (stack is flat contiguous memory; `is_direct_stack` checks `off >= -(stack_frame_size as i32) && off + width <= 0`):
 
-**Why we did it**:
-- Rust compiles panic sites into calls to helper wrappers (`core::panicking::panic`, `panic_bounds_check`, `panic_fmt`, and so on) with **no `EXIT` instruction after the call**.
-- Without transitive noreturn detection, Condor traced fallthrough past every panic call into unrelated instructions below it. In `TokenzQd` (`Token-2022`), basic blocks duplicated **`7.27x`** (`105,000` emitted blocks for `14,500` unique blocks, `.text` = `7.3 MB`).
-- Large DeFi programs (`JUP6`, `Etrn`, `LBUZ`, `6Vo3`, `DF1ow`, `proVF`) exploded in IR size and hit the 60-second compile timeout.
+1. **Private LLVM `alloca` (`%local_frame`) — non-escaping leaf functions**:
+   Qualifies only when `!version.manual_stack_frame_bump()`, every `r10` use is a constant-offset load/store inside `[-stack_frame_size, 0]`, the function makes **no** internal/indirect calls (preserving sBPF's `>5`-arg stack-passed ABI), and a forward must-init bitset proves every loaded byte was written earlier on all paths from entry. LLVM SROA/`mem2reg` promotes these spills directly into x86-64 GPRs.
+2. **Direct host stack (`[host_r10 + off]`) — non-leaf or escaping fixed-frame functions**:
+   Computes `host_r10 = ctx.stack_host_base + (depth + 1) * stack_frame_size` once at entry and lowers constant-offset `[r10 + off]` accesses directly with zero MMU bounds checks (keeping pre-store CU checks on writes).
+3. **General software MMU — dynamic frames (`V1`/`V2`) or indirect stack pointers**:
+   Any non-constant stack address or pointer copied out of `r10` routes through `@condor_load_*` / `@condor_store_*`.
 
-**Measured effect**:
-- `TokenzQd` duplication dropped from `7.27x` to `1.01x` (`14.6k` blocks, `.text` `7.3 MB` → `1.08 MB`, compile `13.8 s` → `2.3 s`).
-- `JUP6` compile dropped `46.7 s` → `3.3 s` (-93%); `Etrn` dropped `27.1 s` → `3.1 s` (-89%); `LBUZ` dropped `19.0 s` → `2.8 s` (-85%).
-- All 3 previous 60-second timeouts disappeared (`28 / 28` hot programs promote at `3.25 s` average).
+### 4.3 Three-Level Software MMU & Agave 5.0 Direct Mapping
+`CondorCtx` maintains:
+1. **Flat 8-entry region table (`ctx.regions[vaddr >> 32]`)**: Covers single-region buckets (`.rodata`, flat contiguous stack, heap, or single-region input) in 3–4 x86-64 instructions using a single `llvm.usub.sat.i64(len, width - 1)` bounds check.
+2. **8-entry direct-mapped software TLB (`ctx.tlb[(vaddr >> 13) & 7]`)**: Handles Agave 5.0's direct-mapped multi-region bucket 4 (where account headers and account data buffers occupy separate `MemoryRegion`s).
+3. **Rust slow-path trampoline**: Invokes `MemoryMapping::load_second_attempt` / `store_second_attempt`, preserving Agave's direct-mapping CoW `AccessViolationHandler` (copy-on-write account cloning on first write) and exact `AccessViolation` errors.
 
----
-
-### 4.2 Three-Tier Stack Handling and the `Etrn` Soundness Fix
-
-**What we did**:
-Condor handles sBPF stack frame pointer `r10` in three tiers:
-
-1. **Private LLVM `alloca` (`%local_frame`) — non-escaping leaf functions (V0/V3)**:
-   A function qualifies only when **all** of these hold:
-   - Fixed stack frames (`!version.manual_stack_frame_bump()`).
-   - Every use of `r10` is a constant-offset load or store `[r10 + off]` inside `[-4096, 0]`.
-   - The function makes **no** internal calls (`CALL_IMM` internal or `CALL_REG`).
-   - A forward must-init dataflow pass (`[u64; 64]` bitset over 4096 frame bytes) proves every byte loaded from `[r10 + off]` was written earlier in this same function on **all** paths from `entry_pc`.
-   When all four hold, Condor lowers the frame to a private LLVM `alloca` sized to `align8(-min_stack_off)`. LLVM SROA/`mem2reg` promotes stack spills directly into x86-64 registers with zero MMU checks and zero pre-store CU checks.
-
-2. **Direct host stack (`[host_r10 + off]`) — non-leaf or escaping fixed-frame functions (V0/V3)**:
-   When `r10` escapes (or the function calls another internal function, or fails must-init), Condor computes `host_r10 = ctx.stack_host_base + (depth + 1) * stack_frame_size` once at function entry. Constant-offset `[r10 + off]` loads and stores inside `[-4096, 0]` compile directly to `[host_r10 + off]` with zero MMU bounds checks (keeping the pre-store CU check on writes).
-
-3. **General software MMU — dynamic frames (V1/V2) or indirect stack pointers**:
-   Any non-constant stack address or pointer copied out of `r10` goes through `@condor_load_*` / `@condor_store_*`.
-
-**Why we did it**:
-- Stack accesses are the highest-frequency memory operations in sBPF programs. Avoiding MMU calls on `[r10 + const_off]` removes millions of bounds checks and lets LLVM keep local variables in CPU registers.
-- **Why leaf-only + must-init**: During our first uncapped 28-program mainnet run, `Etrn` (V3, 397k insns) showed a single 1-CU diff in transaction #6229 (`221373` vs `221372`). Testing with `CONDOR_NO_DIRECT_STACK=1` isolated the cause: in sBPF's `>5`-argument ABI, a caller writes extra arguments into its own stack frame and the callee reads them from the VM stack. Promoting a non-leaf caller to a private LLVM `alloca` hid those writes from the callee. Marking any function with an internal or indirect call as `r10_escapes = true` (plus the must-init check on readers) made the promotion 100% sound and restored `0 / 38,628` diffs while keeping non-leaf functions on the fast `[host_r10 + off]` path.
-
----
-
-### 4.3 Software MMU and the Bit-Exact V0 Gapped-Stack Fast Path (`regions[2]`)
-
-**What we did**:
-- Built a 3-level software MMU in `CondorCtx`:
-  1. **Flat 8-entry region table (`ctx.regions[vaddr >> 32]`)**: Covers single-region VM address buckets directly in 3–4 x86-64 instructions using a single-compare `llvm.usub.sat.i64(len, width - 1)` bounds check (`icmp ult` for width 1).
-  2. **Dedicated V0 gapped-stack fast path (`ctx.regions[2]`)**: For SBPF V0 (4096-byte stack frames separated by 4096-byte unmapped gaps), `sync_regions_and_tlb()` stores the stack region in `regions[2]` when `gap == 4096 && (len & 4095) == 0`. In `@condor_load_*` / `@condor_store_*`, when `(vaddr >> 32) == 2`:
-     - Check `(soff & 8191) <= 4096 - width && soff < (len << 1)` (rejects accesses that touch or cross a gap, or go past stack end).
-     - Translate host offset with `((soff >> 1) & -4096) | (soff & 8191)`.
-  3. **8-entry direct-mapped software TLB (`ctx.tlb[(vaddr >> 13) & 7]`) + Rust slow-path trampoline**: Handles multi-region buckets, unaligned spans, and direct-mapping CoW `AccessViolationHandler` callbacks.
-
-**Why we did it**:
-- Profiling the initial `1.44x` prototype with `CONDOR_PROFILE=1` revealed **33.3 million** Rust slow-path MMU calls per pass (`853 ms` spent inside Rust trampolines).
-- The root cause was that `sync_regions_and_tlb()` skipped any region with `gap != 0`. In SBPF V0, **every** indirect stack access through a pointer in `r1..r9` (such as Rust slices, `&mut` references to stack structs, or `memcpy` targets on the stack) hit `regions[2]`, saw `len == 0`, missed the TLB, and trapped out to Rust.
-
-**Measured effect**:
-- `slow_loads` dropped from `~19M` to **`0`**.
-- `slow_stores` dropped from `~14M` to **`0`**.
-- Promoted program speedup jumped immediately from `1.70x` to `~2.4x` before any later ABI or sharding gains.
-
----
+*(Note: on `solana-sbpf 0.28.0` / branch `condor/replay`, Condor also includes the bit-exact V0 gapped-stack fast path in `regions[2]` which eliminated 33.3M slow MMU calls/pass; in `0.32.0`, stack gaps are gone so bucket 2 uses the flat region fast path directly.)*
 
 ### 4.4 Cold Miss Split and Helper Calling Convention (`MmuMode::FastccNoinline`)
+- TLB lookup and Rust slow-path calls live in separate `noinline cold` tail-called helpers (`@condor_load_miss_*`, `@condor_store_miss_*`), keeping fast MMU helpers compact and straight-line with `!prof` branch weights (`100000 : 1`) and `ptr noalias nocapture %ctx`.
+- `FastccNoinline` remains the default after A/B testing (`auto`/`hint`/`always` bloated `.text` 2x–3x on 150k–545k-insn DeFi binaries; `preserve_mostcc` hit LLVM 18.1.3 x86-64 codegen bugs).
 
-**What we did**:
-- Split the TLB lookup and Rust slow-path call out of `@condor_load_*` / `@condor_store_*` into separate `noinline cold` helpers (`@condor_load_miss_*`, `@condor_store_miss_*`) reached via a tail call.
-- Marked all fast-path branches with `!prof` branch weights (`100000 : 1`) and tagged `%ctx` with `ptr noalias nocapture`.
-- Kept `MmuMode::FastccNoinline` as the default for `@condor_load_*` / `@condor_store_*`.
-
-**Why we did it**:
-- Keeping the cold TLB + Rust call inside the fast helper polluted instruction caches and forced extra callee-saved register spills on the hot path. Splitting it out made each fast helper tiny and straight-line.
-- We A/B tested four MMU inlining modes (`fastcc` noinline, `auto`, `hint`, `always`) and also tested `preserve_mostcc`:
-  - `preserve_mostcc` triggered confirmed LLVM 18.1.3 x86-64 codegen bugs and was removed.
-  - `auto` / `hint` / `always` helped tiny hot loops slightly, but bloated `.text` by `2x–3x` on big programs (`150k–545k` insns), causing L1i/L2 cache misses and slower aggregate execution.
-  - `FastccNoinline` gave the best whole-chain and aggregate promoted performance while keeping `.text` compact.
-
----
-
-### 4.5 Exact Live-Only Internal Calling Convention and Dropping `%arg10`
-
-**What we did**:
-- Extended `analyze_calling_conventions()` to run a fixed-point backward liveness pass across all functions and compute three bitmasks per function:
-  - `live_args`: the exact subset of `r1..r5` read on entry (plus `r10` only when `version.manual_stack_frame_bump()`).
-  - `multi_ret`: which of `r1..r5` a caller actually reads after a call returns (for rare multi-register returns; stored in `ctx.ret_regs` only when needed).
-  - `extra_in`: rare non-ABI live inputs (`r0`, `r6..r9`; passed via `ctx.extra_in` only when needed).
-- Scoped `call_reg_multi_ret` and `any_extra_in` strictly to `call_reg_targets` instead of all functions in the program.
-- Emitted internal functions with signature:
-  `fastcc %FnRet @sbpf_fn_<pc>(ptr noalias nocapture %ctx, i64 %cu_in, i64 %depth, <only live args>)`
-- Dropped `%arg10` on fixed-frame V0/V3 programs. Only functions where `r10_escapes` is true reconstruct virtual `r10 = ctx.r10_init + depth * stack_frame_bump` at entry.
-- Embedded `stack_frame_size`, `stack_frame_bump`, and `max_call_depth` as compile-time IR constants instead of loading them from `CondorCtx` on every call.
-
-**Why we did it**:
-- On x86-64, LLVM `fastcc` passes up to **6** integer arguments in GPRs (`rdi, rsi, rdx, rcx, r8, r9`). Arguments 7+ spill to the x86-64 stack at every call site.
-- Previously, every `@sbpf_fn_*` took **9** fixed parameters (`ctx, r1, r2, r3, r4, r5, r10, cu, depth`), forcing 3 stack spills on every internal call even when a helper only used 1 or 2 arguments.
-- Dropping dead args and `%arg10` means `ctx`, `cu_in`, `depth`, plus up to 3 live sBPF arguments fit completely in registers on 80%+ of internal calls with zero stack traffic.
-
----
+### 4.5 Exact Live-Only Internal Calling Convention
+- `analyze_calling_conventions()` computes per-function `live_args`, `multi_ret`, and `extra_in` via fixed-point backward liveness, scoping indirect-call metadata strictly to `call_reg_targets`.
+- Emits `fastcc %FnRet @sbpf_fn_<pc>(ptr noalias nocapture %ctx, i64 %cu_in, i64 %depth, <only live args>)` and drops `%arg10` on fixed-frame programs, keeping 80%+ of internal calls completely within x86-64's 6 `fastcc` argument GPRs with zero stack spills.
 
 ### 4.6 Consensus-Exact CU Metering, Zero-UB Lowering, and Fault Precedence
+- Accumulates straight-line instruction counts (`pending_insns`) per basic block in SSA `cu_rem: i64` and checks `cu_rem < 0` before every externally visible side effect (non-private stores, syscalls, internal/indirect calls, loop back-edges, `EXIT`).
+- On any runtime fault, deducts pending instructions through the faulting PC and checks `cu_rem < 0` first so `ExceededMaxInstructions` takes exact precedence.
+- Emits zero-UB guest integer ops (no `nsw`/`nuw`, masked shifts, explicit `0` and `INT_MIN / -1` division guards, exact 32-bit sign/zero extension per `SBPFVersion`).
 
-**What we did**:
-- Accumulated straight-line instruction counts (`pending_insns`) across each basic block in an SSA value (`cu_rem: i64`).
-- Emitted `cu_rem -= pending_insns` and checked `cu_rem < 0` before every externally visible side effect:
-  - Non-private stores (`[host_r10 + off]` and `@condor_store_*`).
-  - Every syscall (flushing exact `cu_rem` into `ContextObject` before calling the syscall and reloading after).
-  - Every internal call, indirect call, loop back-edge, and `EXIT`.
-- On any runtime fault (`DivideByZero`, `DivideOverflow`, `CallDepthExceeded`, `AccessViolation`, `CallOutsideTextSegment`), deducted pending instructions through the faulting instruction and checked `cu_rem < 0` **first** so `ExceededMaxInstructions` takes precedence when both happen on the same instruction.
-- Lowered all guest integer ops without LLVM `nsw`/`nuw` UB flags, masked shift counts (`& 63` / `& 31`), explicitly guarded division by `0` and `INT_MIN / -1`, and emitted exact 32-bit zero/sign extensions matching `SBPFVersion::explicit_sign_extension_of_results()`.
-
-**Why we did it**:
-- Solana consensus requires exact agreement on CU consumption and error variants even on failing transactions. A single stray store before CU exhaustion, or returning `DivideByZero` instead of `ExceededMaxInstructions`, produces a bank hash mismatch.
-- Batching straight-line instruction counts per basic block avoids decrementing a counter on every sBPF instruction while keeping observable CU state exact at every boundary.
+### 4.7 Pre-Resolved Syscalls, `generation()` Resync & Contiguous PC-Order Sharding
+- Resolves `CALL_IMM` syscall hashes once at lift time into dense indices into `CondorCompiled::syscalls`.
+- Only re-syncs `regions` / `tlb` after a syscall when `vm.memory().generation()` changes.
+- Partitions large binaries (`> 20,000` insns) in **contiguous PC order** weighted by basic-block count (preserving intra-shard Rust inlining and `.text` locality) and uses `-inline-threshold=100` above 50k insns.
 
 ---
 
-### 4.7 Pre-Resolved Syscalls and `generation()` Resync Gating
+## 5. Verification & Benchmark Results
 
-**What we did**:
-- At lift time, resolved every `CALL_IMM` syscall hash once into a dense integer index (`0..N`) stored in `CondorCompiled::syscalls: Vec<usize>`.
-- At runtime, `condor_syscall_trampoline` indexes directly into `syscalls[idx]` (zero `HashMap` lookup), syncs `vm.due_insn_count` and `ContextObject`, runs the `BuiltinFunction`, and compares `vm.memory().generation()` against `run_state.mem_gen`. It only calls `sync_regions_and_tlb()` when the generation changed.
+### 5.1 Live Agave 5.0 Mainnet Validator A/B (Real Mainnet Traffic at Tip)
+Measured on **live Solana mainnet replay** via `/mnt/nvme1/tgt/agave-kvjit/release/agave-validator --experimental-parrot-jit` (`solana-sbpf 0.32.0`, branch `aviary/0.32`, AMD EPYC 9275F, LLVM 18.1.3, `AVIARY_AB_MODE=call`, `AVIARY_AB_TIERS=0,1,2`, `AVIARY_MAX_T1_PROGRAMS=64`, `AVIARY_COMPILE_THREADS=6`) over **13.7 minutes at mainnet tip** (**10,930,176 invocations**, **211.9B CU** across **1,392 programs**, measuring Agave's self-execution `this_call_ns` excluding nested CPIs):
 
-**Why we did it**:
-- Mainnet programs invoke syscalls hundreds of thousands of times per 100 slots. Avoiding per-call hash lookups and redundant region/TLB rebuilds removes pure runtime overhead around CPI, logging, and crypto syscalls.
+- **Consensus fidelity**: **0 dead slots**, **0 bank hash mismatches**, **0 panics**, staying locked at mainnet tip throughout all background compilations (`62` T1 programs compiled at `9.45 s` avg; `132` T2 specs compiled at `4.84 s` avg; `0` dropped telemetry batches).
+- **Whole-chain (all 1,392 programs, 70.7B CU/arm)**:
+  - Parrot T0: `2,758.7 ns/1kCU` (`195.20 s`) → **Condor T1: `1,592.1 ns/1kCU` (`112.39 s`) = `1.73x` vs Parrot** (rising to **`1.83x`** with Peregrine T2).
+- **Promoted T1+ (top 62 programs = 86.8% of mainnet CU, 61.4B CU/arm)**:
+  - Parrot T0: `2,707.7 ns/1kCU` (`166.36 s`) → **Condor T1: `1,364.8 ns/1kCU` (`83.59 s`) = `1.98x` vs Parrot** (rising to **`2.14x`** with Peregrine T2).
+- **Representative live mainnet programs (Condor T1 vs Parrot T0)**:
+  - `zod11Jzp72T6` (98.8B CU): `2,110.4` → `997.5 ns/1kCU` (**`2.12x`**)
+  - `pAMMBay6oceH` (Pump AMM, 21.8B CU): `3,480.9` → `1,634.4 ns/1kCU` (**`2.13x`**)
+  - `ATokenGPvbdG` (Assoc. Token, 8.5B CU): `4,102.6` → `2,086.1 ns/1kCU` (**`1.97x`**)
+  - `6EF8rrecthR5` (Pump.fun, 7.0B CU): `3,922.4` → `1,873.1 ns/1kCU` (**`2.09x`**)
+  - `TokenzQdBNbL` (Token-2022): **`2.37x`**, `LBUZKhRxPF3X` (Meteora DLMM): **`2.39x`**, `CAMMCzo5YL8w` (Raydium CLMM): **`2.28x`**, `MemoSq4gqABA`: **`3.01x`**.
 
----
+### 5.2 Offline 100-Slot Differential Replay (`seashell-replay`, `solana-sbpf 0.28.0`)
+Single-core pinned (`CONDOR_PIN_CORE=12`) 3-round p50 replay of 100 consecutive mainnet slots (`470154817..=470154916`, **38,628 transactions**, **539 programs / 527 invoked**, **47,198 accounts**, `promote_cu = 10,000,000`):
 
-### 4.8 Contiguous PC-Order Sharded Parallel LLVM Compilation
-
-**What we did**:
-- For programs with `> 20,000` instructions (and `>= 16` functions), split functions into `(total_insns / 16_000).clamp(2, max_shards)` LLVM IR modules (up to 24 parallel workers).
-- Partitioned functions in **contiguous PC order** weighted by basic-block count (replacing an earlier longest-processing-time bin-packing sort).
-- Used `-inline-threshold=100` for programs above `50,000` instructions to keep `opt` compile time and `.text` size bounded.
-- Compiled all shards in parallel with `std::thread::scope` (`opt -O2` + `llc -O2 -march=x86-64 -mcpu=native -relocation-model=pic -filetype=obj`) and linked them once with `clang -shared`.
-
-**Why we did it**:
-- Single-module LLVM `-O2` on a 400k–545k instruction DeFi binary takes tens of seconds on one core. Sharding cuts wall-clock compile time to `2.5–4.9 s`.
-- Earlier bin-packing scattered callers and their small Rust helper callees across different shards, which prevented intra-shard LLVM inlining and degraded `.text` locality. Rust/LLVM emits related functions near each other in `.text`, so contiguous PC-order partitioning preserves both intra-shard inlining and cache locality while keeping shard weights balanced.
-
----
-
-## 5. Verification and Mainnet Benchmark Results
-
-All measurements below come from `seashell-replay condor` on 100 consecutive mainnet slots (`470154817..=470154916`, **38,628 transactions**, **539 programs / 527 invoked**, **47,198 accounts**, `promote_cu = 10,000,000`) on an idle AMD EPYC 9275F (24-core / 48-thread, Zen 5, LLVM 18.1.3), with steady-state execution pinned to a single core (`CONDOR_PIN_CORE=12`) across **3 measured rounds (p50)**.
-
-### Fidelity vs. Parrot JIT
-- Differing outcomes / `InstructionError`: **`0`**
-- Differing CU counts: **`0`**
-- Differing syscall counts: **`0`**
-- Differing logs: **`0`**
-- Final 47,198-account state hash: **exact match** (`0xfe656fd392b00e77`)
-- Online promotion: **`28 / 28`** hot programs promoted (**`0` failures, `0` timeouts**, avg **`3.25 s`**, covering **`68.5%`** of mainnet CUs)
-
-### Speedup Progression
-- **Initial Condor v1 prototype**: `1.44x` whole-chain (`1.70x` on promoted programs), `33.3M` slow MMU misses/pass, 3 timeouts.
-- **Final Condor v1**:
-  - **Promoted 28 programs (instructions only)**: `2323.8 ms` (Parrot) / `1950.9 ms` (Legacy) → **`824.9 ms`** (Condor T1) = **`2.82x` vs Parrot** (**`2.36x` vs Legacy**). Every single promoted program (28/28) is faster than both Parrot JIT and Legacy JIT (range: `2.38x` to `4.27x` vs Parrot).
-  - **Whole-chain instructions (all 527 programs)**: `2975.2 ms` (Parrot) / `2481.0 ms` (Legacy) → **`1454.9 ms`** (Condor T0+T1) = **`2.04x` vs Parrot** (**`1.71x` vs Legacy**).
-    - SBPF V0 instructions: **`2.13x` vs Parrot** (`1.75x` vs Legacy).
-    - SBPF V3 instructions: **`1.66x` vs Parrot** (`1.58x` vs Legacy).
-  - **Total execution (instructions + syscalls)**: `4664.9 ms` (Parrot) / `4145.9 ms` (Legacy) → **`3074.4 ms`** = **`1.52x` vs Parrot** (**`1.35x` vs Legacy**).
-
-### Representative Promoted Programs (p50 Instruction Time)
+- **Fidelity vs. Parrot JIT**: `0` outcome/error diffs, `0` CU diffs, `0` syscall diffs, `0` log diffs, exact 47,198-account state hash (`0xfe656fd392b00e77`), `28 / 28` hot programs promoted (`0` failures/timeouts, avg `3.25 s`, `68.5%` of CUs).
+- **Promoted 28 programs (instructions only)**: `2,323.8 ms` (Parrot) / `1,950.9 ms` (Legacy) → **`824.9 ms`** (Condor T1) = **`2.82x` vs Parrot** (**`2.36x` vs Legacy**); 28/28 programs faster (`2.38x–4.27x`).
+- **Whole-chain instructions (all 527 programs)**: `2,975.2 ms` (Parrot) / `2,481.0 ms` (Legacy) → **`1,454.9 ms`** = **`2.04x` vs Parrot** (**`1.71x` vs Legacy**).
+- **Total execution (instructions + syscalls)**: `4,664.9 ms` (Parrot) → **`3,074.4 ms`** = **`1.52x` vs Parrot** (`1.35x` vs Legacy).
 
 | Program | Ver | Insns | Compile | Runs | Legacy JIT | Parrot JIT | Condor T1 | vs Parrot | vs Legacy |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -241,7 +149,25 @@ All measurements below come from `seashell-replay condor` on 100 consecutive mai
 
 ---
 
-## 6. What Remains for Stage 2 and Stage 3
+## 6. Runtime Configuration (Aviary Unified Environment Variables)
 
-- **Stage 2 (Tier 2 Speculative Specialization)**: Collect online `(discriminator, account shape)` feedback on hot Tier 1 programs, prune dead handlers via SCCP/SimplifyCFG, add per-account `!noalias` metadata and sound writable `data_len` assumptions, and compile specialized `-O3` paths with pre-side-effect cold deopt to Parrot.
-- **Stage 3 (Production Agave Hardening)**: Move LLVM compilation off replay threads into an async background `seccomp-bpf` worker process that returns plain relocatable object bytes, validate relocations against an explicit allowlist, install into a strict `PROT_READ | PROT_EXEC` (W^X) code arena, and publish via `ArcSwap` in Agave's `ProgramCache`.
+| Variable | Default | Purpose |
+|---|---|---|
+| `AVIARY=1` | off | Enable full Aviary stack (Condor T1 + Peregrine T2 + async background pool) |
+| `AVIARY_MODE` | `peregrine` (if `AVIARY=1`) | Explicitly select `off`, `condor` (T1 only), or `peregrine` (T1+T2) |
+| `AVIARY_ASYNC` | `1` | `1` for off-thread background compilation; `0` for synchronous compile in tests/benches |
+| `AVIARY_COMPILE_THREADS` | `4` | Number of `aviary-cc-*` background compiler worker threads |
+| `AVIARY_MAX_T1_PROGRAMS` | `64` | Maximum concurrent programs promoted to Condor Tier 1 |
+| `AVIARY_PROMOTE_CU` | `5000000` | Minimum Tier 0 CUs before promoting a program to Condor Tier 1 |
+| `AVIARY_PROMOTE_CALLS` | `64` | Minimum Tier 0 calls before promoting a program to Condor Tier 1 |
+| `AVIARY_AB_DIR` | unset | Directory for Agave's live A/B reporter (`report_latest.txt` / `.json`); also enables Aviary |
+| `AVIARY_AB_MODE` | `call` (if `AB_DIR` set) / `off` | Live A/B routing mode: `call` (per-invocation round-robin), `window` (wall-clock rotation), or `off` |
+| `AVIARY_AB_TIERS` | `0,1,2` | Comma-separated tiers to rotate in A/B mode (`0`=Parrot, `1`=Condor, `2`=Peregrine) |
+| `AVIARY_AB_WINDOW_SECS` | `10` | Window duration in seconds when `AVIARY_AB_MODE=window` |
+
+---
+
+## 7. What Remains for Production Hardening
+
+- **Out-of-process `seccomp-bpf` compiler worker + W^X code arena**: Return plain relocatable `.o` bytes from a sandboxed worker process, validate relocations against an explicit allowlist, and install into a strict `PROT_READ | PROT_EXEC` arena (replacing `dlopen`).
+- **Disk artifact cache**: Optionally persist verified compiled T1/T2 artifacts keyed by `(program_elf_hash, sbpf_version, cpu_features)` across validator restarts so hot mainnet programs start warm immediately.
