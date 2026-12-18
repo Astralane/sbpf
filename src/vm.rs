@@ -538,9 +538,7 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                                         aviary_actual_tier = crate::aviary::TIER_PGO_SAMPLE;
                                         break 'execute;
                                     }
-                                    if crate::aviary::condor::TELEMETRY_ENABLED
-                                        .load(std::sync::atomic::Ordering::Relaxed)
-                                    {
+                                    if executable.condor.peregrine.wants_feedback() {
                                         peregrine_t1_fd =
                                             crate::aviary::peregrine::fast_extract_disc_from_vm(
                                                 self,

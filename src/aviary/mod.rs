@@ -435,6 +435,12 @@ fn run_compile_job(job: CompileJob) {
                 }
                 Err(err) => {
                     STAT_T1_FAILED.fetch_add(1, Ordering::Relaxed);
+                    eprintln!(
+                        "[AVIARY] T1 Condor compile failed (insns={}, ver={:?}): {}",
+                        snapshot.text_bytes.len() / 8,
+                        snapshot.version,
+                        err
+                    );
                     slot.mark_failed(exec_ptr, &err);
                 }
             }
@@ -464,9 +470,7 @@ fn run_compile_job(job: CompileJob) {
                 }
                 Err(err) => {
                     STAT_T2_FAILED.fetch_add(1, Ordering::Relaxed);
-                    if std::env::var("CONDOR_DIAG").is_ok() {
-                        eprintln!("[PEREGRINE] async compile failed for disc {:?}: {}", disc, err);
-                    }
+                    eprintln!("[AVIARY] T2 Peregrine compile failed for disc {:?}: {}", disc, err);
                 }
             }
         }

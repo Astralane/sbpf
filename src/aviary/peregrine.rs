@@ -219,7 +219,22 @@ fn verify_stack_for_peregrine<C: ContextObject>(
         return false;
     }
     let stack_needed = (config.max_call_depth as u64) * stack_frame_size;
-    for r in vm.memory().get_regions() {
+    let regions = vm.memory().get_regions();
+    // O(1) fast path: in Agave's memory layout, bucket 2 (stack) is always at `regions[2]`.
+    if let Some(r) = regions.get(2) {
+        let rlen = r.len();
+        if rlen > 0 {
+            let range = r.vm_addr_range();
+            if range.start == ebpf::MM_STACK_START
+                && (range.end.saturating_sub(1) >> 32) == 2
+                && (rlen as u64) >= stack_needed
+                && matches!(r.host_buffer(), HostBuffer::Mutable(_))
+            {
+                return true;
+            }
+        }
+    }
+    for r in regions {
         let rlen = r.len();
         if rlen == 0 {
             continue;
@@ -976,6 +991,8 @@ pub struct PeregrineCompiled {
     pub total_fns_count: usize,
     pub compile_ms: f64,
     pub text_bytes: usize,
+    hits: AtomicU64,
+    hit_cu: AtomicU64,
     lib_handle: *mut c_void,
     entry_fn: extern "C" fn(*mut CondorCtx, u64, u64, u64, u64, u64) -> i32,
     temp_dir: PathBuf,
@@ -1796,6 +1813,8 @@ pub fn compile_peregrine_spec_from_snapshot(
         total_fns_count,
         compile_ms: t_total.elapsed().as_secs_f64() * 1000.0,
         text_bytes,
+        hits: AtomicU64::new(0),
+        hit_cu: AtomicU64::new(0),
         lib_handle: handle,
         entry_fn,
         temp_dir,
@@ -1835,11 +1854,12 @@ struct FeedbackState {
 }
 
 impl FeedbackState {
-    fn record(&mut self, fd: &FastDisc, cu: u64) {
-        self.tier1_calls += 1;
-        self.tier1_cu += cu;
+    fn record(&mut self, fd: &FastDisc, cu: u64, weight: u64) {
+        let w_cu = cu.saturating_mul(weight);
+        self.tier1_calls += weight;
+        self.tier1_cu += w_cu;
         if fd.ix_data_len == 0 {
-            self.disc0_calls += 1;
+            self.disc0_calls += weight;
         } else {
             let b0 = fd.disc8[0];
             let mut d4 = [0u8; 4];
@@ -1856,18 +1876,18 @@ impl FeedbackState {
         }
         let k1 = DiscKey::from_raw(1, fd.ix_data_len, fd.disc8);
         let e = self.by_disc1.entry(k1).or_default();
-        e.0 += 1;
-        e.1 += cu;
+        e.0 += weight;
+        e.1 += w_cu;
 
         let k4 = DiscKey::from_raw(4, fd.ix_data_len, fd.disc8);
         let e = self.by_disc4.entry(k4).or_default();
-        e.0 += 1;
-        e.1 += cu;
+        e.0 += weight;
+        e.1 += w_cu;
 
         let k8 = DiscKey::from_raw(8, fd.ix_data_len, fd.disc8);
         let e = self.by_disc8.entry(k8).or_default();
-        e.0 += 1;
-        e.1 += cu;
+        e.0 += weight;
+        e.1 += w_cu;
     }
 
     fn infer_width(&self) -> u8 {
@@ -1916,12 +1936,16 @@ impl FeedbackState {
             _ => &self.by_disc1,
         };
         let mut best: Option<(DiscKey, u64)> = None;
+        // Skip ultra-tiny (<1000 avg CU/call) discriminators where T1 is already optimal and
+        // extra T2 specialization / L1i footprint does not pay off (e.g. ~118-CU SPL Token transfers).
+        let min_avg_cu: u64 = if super::config().async_compile { 1000 } else { 0 };
         for (&k, &(calls, cu)) in map {
             if self.attempted.contains(&k) {
                 continue;
             }
             if calls >= (min_calls / 2).max(8)
                 && cu >= cand_thresh
+                && cu >= calls.saturating_mul(min_avg_cu)
                 && cu * 100 >= self.tier1_cu * 8
             {
                 if best.map_or(true, |(_, bcu)| cu > bcu) {
@@ -1978,6 +2002,8 @@ pub fn telemetry_snapshot() -> Vec<PeregrineSpecTelemetry> {
 pub struct PeregrineSlot {
     table_ptr: AtomicPtr<PeregrineTable>,
     sampling_active: AtomicBool,
+    feedback_done: AtomicBool,
+    feedback_tick: AtomicU64,
     inner: Mutex<PeregrineInner>,
 }
 
@@ -2000,6 +2026,8 @@ impl PeregrineSlot {
         Self {
             table_ptr: AtomicPtr::new(std::ptr::null_mut()),
             sampling_active: AtomicBool::new(false),
+            feedback_done: AtomicBool::new(false),
+            feedback_tick: AtomicU64::new(0),
             inner: Mutex::new(PeregrineInner::default()),
         }
     }
@@ -2007,6 +2035,8 @@ impl PeregrineSlot {
     pub fn reset(&self) {
         self.table_ptr.store(std::ptr::null_mut(), Ordering::Release);
         self.sampling_active.store(false, Ordering::Release);
+        self.feedback_done.store(false, Ordering::Release);
+        self.feedback_tick.store(0, Ordering::Relaxed);
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.current = None;
         g.retired.clear();
@@ -2017,6 +2047,23 @@ impl PeregrineSlot {
     #[inline(always)]
     pub fn has_specs(&self) -> bool {
         !self.table_ptr.load(Ordering::Acquire).is_null()
+    }
+
+    /// Ultra-cheap lock-free gate before extracting discriminators for Tier 2 feedback.
+    /// Returns `false` immediately once Tier 2 is saturated (`cur_specs >= max_specs`) or
+    /// currently sampling, and samples 1-in-8 calls in async production mode.
+    #[inline(always)]
+    pub fn wants_feedback(&self) -> bool {
+        if !TELEMETRY_ENABLED.load(Ordering::Relaxed)
+            || self.feedback_done.load(Ordering::Relaxed)
+            || self.sampling_active.load(Ordering::Relaxed)
+        {
+            return false;
+        }
+        if !super::config().async_compile {
+            return true;
+        }
+        (self.feedback_tick.fetch_add(1, Ordering::Relaxed) & 7) == 0
     }
 
     #[inline(always)]
@@ -2039,6 +2086,26 @@ impl PeregrineSlot {
         vm: &mut EbpfVm<C>,
     ) -> Option<DiscKey> {
         let table = self.get_table_ref()?;
+        // Fast O(1) direct-mapped path for Agave 5.0: avoid scanning all regions via
+        // `fast_dispatch_input_slice` when compiled specs use `GuardKind::DirectMapped`.
+        if table
+            .specs
+            .first()
+            .is_some_and(|s| matches!(s.guard.kind, GuardKind::DirectMapped))
+        {
+            if !verify_stack_for_peregrine(executable, vm) {
+                return None;
+            }
+            let fd = fast_extract_disc_from_vm(vm)?;
+            for spec in &table.specs {
+                if spec.guard.matches_direct(&fd) {
+                    let dk = spec.guard.disc;
+                    spec.invoke(tier1, executable, vm);
+                    return Some(dk);
+                }
+            }
+            return None;
+        }
         if let Some(buf) = fast_dispatch_input_slice(executable, vm) {
             let fd = fast_extract_disc(buf)?;
             for spec in &table.specs {
@@ -2050,7 +2117,7 @@ impl PeregrineSlot {
             }
             return None;
         }
-        // Agave 5.0 direct-mapped multi-region input fast path (`r2` -> `ix_data` in last bucket-4 region)
+        // Fallback direct-mapped multi-region input fast path
         if !verify_stack_for_peregrine(executable, vm) {
             return None;
         }
@@ -2165,17 +2232,31 @@ impl PeregrineSlot {
         Some((parsed, trace))
     }
 
+    #[inline(always)]
     pub fn record_tier2_hit(&self, exec_ptr: usize, disc: DiscKey, cu: u64) {
         if !TELEMETRY_ENABLED.load(Ordering::Relaxed) {
             return;
         }
-        if let Ok(mut vec) = peregrine_telemetry_map().try_lock() {
-            for e in vec.iter_mut() {
-                if e.executable_ptr == exec_ptr && e.disc == disc {
-                    e.hits += 1;
-                    e.hit_cu += cu;
-                    break;
+        let Some(table) = self.get_table_ref() else {
+            return;
+        };
+        for spec in &table.specs {
+            if spec.guard.disc == disc {
+                let h = spec.hits.fetch_add(1, Ordering::Relaxed) + 1;
+                let hcu = spec.hit_cu.fetch_add(cu, Ordering::Relaxed) + cu;
+                // Only sync to global telemetry vec every 256 hits (zero hot-path mutex contention).
+                if (h & 0xff) == 0 {
+                    if let Ok(mut vec) = peregrine_telemetry_map().try_lock() {
+                        for e in vec.iter_mut() {
+                            if e.executable_ptr == exec_ptr && e.disc == disc {
+                                e.hits = h;
+                                e.hit_cu = hcu;
+                                break;
+                            }
+                        }
+                    }
                 }
+                break;
             }
         }
     }
@@ -2183,11 +2264,10 @@ impl PeregrineSlot {
     /// Record a Tier 1 execution in the feedback vector and start PGO sampling if a hot
     /// discriminator crosses thresholds.
     pub fn record_tier1_feedback(&self, fd: Option<FastDisc>, cu: u64) {
-        if !TELEMETRY_ENABLED.load(Ordering::Relaxed) {
-            return;
-        }
         let Some(fd) = fd else { return };
-        if self.sampling_active.load(Ordering::Acquire) {
+        if self.feedback_done.load(Ordering::Relaxed)
+            || self.sampling_active.load(Ordering::Acquire)
+        {
             return;
         }
         let max_specs = PEREGRINE_MAX_SPECS.load(Ordering::Relaxed) as usize;
@@ -2195,10 +2275,23 @@ impl PeregrineSlot {
             return;
         };
         let cur_specs = g.current.as_ref().map(|t| t.specs.len()).unwrap_or(0);
-        if cur_specs >= max_specs || g.sampling.is_some() {
+        if cur_specs >= max_specs {
+            self.feedback_done.store(true, Ordering::Release);
             return;
         }
-        g.feedback.record(&fd, cu);
+        if g.sampling.is_some() {
+            return;
+        }
+        let weight = if super::config().async_compile { 8 } else { 1 };
+        g.feedback.record(&fd, cu, weight);
+        // Stop paying feedback overhead on consistently ultra-tiny-CU programs (e.g. ~118-CU Token transfers).
+        if super::config().async_compile
+            && g.feedback.tier1_calls >= 512
+            && g.feedback.tier1_cu < g.feedback.tier1_calls.saturating_mul(800)
+        {
+            self.feedback_done.store(true, Ordering::Release);
+            return;
+        }
         if let Some(cand) = g.feedback.next_candidate() {
             g.feedback.attempted.insert(cand);
             let target_samples = PEREGRINE_SAMPLE_CALLS.load(Ordering::Relaxed) as usize;
@@ -2237,6 +2330,7 @@ impl PeregrineSlot {
                 hit_cu: 0,
             });
         }
+        let max_specs = PEREGRINE_MAX_SPECS.load(Ordering::Relaxed) as usize;
         let new_spec = Arc::new(compiled);
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut specs = g
@@ -2245,12 +2339,16 @@ impl PeregrineSlot {
             .map(|t| t.specs.clone())
             .unwrap_or_default();
         specs.push(new_spec);
+        let saturated = specs.len() >= max_specs;
         let new_table = Arc::new(PeregrineTable { specs });
         let raw = Arc::as_ptr(&new_table) as *mut PeregrineTable;
         if let Some(old) = g.current.replace(new_table) {
             g.retired.push(old);
         }
         self.table_ptr.store(raw, Ordering::Release);
+        if saturated {
+            self.feedback_done.store(true, Ordering::Release);
+        }
     }
 
     /// Append a completed PGO sample; when the sample window finishes, build the invariant
