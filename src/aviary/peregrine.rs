@@ -2397,7 +2397,7 @@ impl PeregrineSlot {
         let exec_ptr = std::ptr::from_ref(executable) as usize;
         let snapshot = ProgramSnapshot::from_executable(executable);
         if super::config().async_compile {
-            let _ = super::submit_tier2(
+            let ok = super::submit_tier2(
                 exec_ptr,
                 Arc::clone(slot),
                 Arc::clone(tier1),
@@ -2406,6 +2406,10 @@ impl PeregrineSlot {
                 guard,
                 merged_trace,
             );
+            if !ok {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.feedback.attempted.remove(&disc);
+            }
             return;
         }
         match compile_peregrine_spec_from_snapshot(&snapshot, tier1, guard, merged_trace) {

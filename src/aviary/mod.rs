@@ -22,10 +22,10 @@ pub mod condor;
 pub mod peregrine;
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
-    mpsc::{self, SyncSender, TrySendError},
-    Arc, OnceLock,
+    Arc, Condvar, Mutex, OnceLock,
 };
 use std::time::Instant;
 
@@ -179,6 +179,12 @@ pub fn config() -> &'static AviaryConfig {
         if condor_enabled {
             condor::set_enabled(true);
             condor::set_telemetry_enabled(true);
+            if async_compile {
+                // Off-thread compiles never block replay; allow up to 180s for giant 500k+ insn V3 ELFs
+                // running concurrently across multiple compiler workers.
+                let timeout_ms = env_u64("AVIARY_COMPILE_TIMEOUT_MS").unwrap_or(180_000);
+                condor::set_compile_timeout_ms(timeout_ms);
+            }
         }
         if peregrine_enabled {
             peregrine::set_enabled(true);
@@ -384,8 +390,17 @@ pub(crate) enum CompileJob {
     },
 }
 
+const MAX_T1_QUEUE: usize = 1024;
+const MAX_T2_QUEUE: usize = 1024;
+
+#[derive(Default)]
+struct PriorityQueueState {
+    t2: VecDeque<CompileJob>,
+    t1: VecDeque<CompileJob>,
+}
+
 struct WorkerPool {
-    tx: SyncSender<CompileJob>,
+    queue: Arc<(Mutex<PriorityQueueState>, Condvar)>,
 }
 
 static WORKER_POOL: OnceLock<WorkerPool> = OnceLock::new();
@@ -393,24 +408,30 @@ static WORKER_POOL: OnceLock<WorkerPool> = OnceLock::new();
 fn worker_pool() -> &'static WorkerPool {
     WORKER_POOL.get_or_init(|| {
         let num_threads = config().compile_threads;
-        let (tx, rx) = mpsc::sync_channel::<CompileJob>(128);
-        let shared_rx = Arc::new(std::sync::Mutex::new(rx));
+        let queue = Arc::new((Mutex::new(PriorityQueueState::default()), Condvar::new()));
         for tid in 0..num_threads {
-            let rx_clone = Arc::clone(&shared_rx);
+            let q = Arc::clone(&queue);
             let _ = std::thread::Builder::new()
                 .name(format!("aviary-cc-{tid}"))
                 .spawn(move || loop {
                     let job = {
-                        let guard = rx_clone.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.recv()
-                    };
-                    let Ok(job) = job else {
-                        break;
+                        let (lock, cvar) = &*q;
+                        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            // Always prioritize hot Tier 2 Peregrine specs ahead of cold tail Tier 1 compiles.
+                            if let Some(j) = st.t2.pop_front() {
+                                break j;
+                            }
+                            if let Some(j) = st.t1.pop_front() {
+                                break j;
+                            }
+                            st = cvar.wait(st).unwrap_or_else(|e| e.into_inner());
+                        }
                     };
                     run_compile_job(job);
                 });
         }
-        WorkerPool { tx }
+        WorkerPool { queue }
     })
 }
 
@@ -482,19 +503,20 @@ pub(crate) fn submit_tier1(
     slot: Arc<condor::CondorSlot>,
     snapshot: condor::ProgramSnapshot,
 ) -> bool {
+    let (lock, cvar) = &*worker_pool().queue;
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if st.t1.len() >= MAX_T1_QUEUE {
+        STAT_QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
     STAT_T1_QUEUED.fetch_add(1, Ordering::Relaxed);
-    match worker_pool().tx.try_send(CompileJob::Tier1 {
+    st.t1.push_back(CompileJob::Tier1 {
         exec_ptr,
         slot,
         snapshot,
-    }) {
-        Ok(()) => true,
-        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-            STAT_T1_QUEUED.fetch_sub(1, Ordering::Relaxed);
-            STAT_QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
-            false
-        }
-    }
+    });
+    cvar.notify_one();
+    true
 }
 
 pub(crate) fn submit_tier2(
@@ -506,8 +528,14 @@ pub(crate) fn submit_tier2(
     guard: peregrine::PeregrineGuard,
     trace: peregrine::PgoTrace,
 ) -> bool {
+    let (lock, cvar) = &*worker_pool().queue;
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if st.t2.len() >= MAX_T2_QUEUE {
+        STAT_QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
     STAT_T2_QUEUED.fetch_add(1, Ordering::Relaxed);
-    match worker_pool().tx.try_send(CompileJob::Tier2 {
+    st.t2.push_back(CompileJob::Tier2 {
         exec_ptr,
         slot,
         tier1,
@@ -515,12 +543,7 @@ pub(crate) fn submit_tier2(
         disc,
         guard,
         trace,
-    }) {
-        Ok(()) => true,
-        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-            STAT_T2_QUEUED.fetch_sub(1, Ordering::Relaxed);
-            STAT_QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
-            false
-        }
-    }
+    });
+    cvar.notify_one();
+    true
 }
