@@ -1,0 +1,522 @@
+//! Aviary — Multi-tier optimizing sBPF compiler & live A/B runtime.
+//!
+//! - **Tier 0 (Parrot / Legacy JIT)**: fast template/baseline JIT in `solana-sbpf`
+//! - **Tier 1 (`condor`)**: LLVM `-O2` whole-program AOT/JIT compiler (asynchronous background pool)
+//! - **Tier 2 (`peregrine`)**: PGO + input-shape-specialized LLVM `-O3` compiler (asynchronous background pool)
+//!
+//! # Environment Variables
+//! - `AVIARY=1` (or `AVIARY_MODE=condor|peregrine|off`, or `AVIARY_AB_DIR=/path`):
+//!   Enables Aviary tiering automatically (defaults to `peregrine`, i.e., T0 → T1 → T2).
+//! - `AVIARY_ASYNC=1` (default `1`; set `0` for deterministic synchronous compilation in tests/benches).
+//! - `AVIARY_COMPILE_THREADS=4` (background compiler worker thread count, default `4`).
+//! - `AVIARY_MAX_T1_PROGRAMS=64` (max Tier-1 programs compiled per process, default `64`).
+//! - `AVIARY_PROMOTE_CU=5000000` / `AVIARY_PROMOTE_CALLS=32` (Tier-1 promotion thresholds).
+//! - `AVIARY_T2_PROMOTE_CU=1000000` / `AVIARY_T2_PROMOTE_CALLS=32` / `AVIARY_T2_MAX_SPECS=4`.
+//! - `AVIARY_AB_MODE=off|call|window` (default `call` if `AVIARY_AB_DIR` is set, else `off`).
+//! - `AVIARY_AB_TIERS=0,1,2` (tiers rotated in A/B mode: `0`=Parrot/Legacy T0, `1`=Condor T1, `2`=Peregrine T2).
+//! - `AVIARY_AB_WINDOW_SECS=10` (rotation period in seconds when `AVIARY_AB_MODE=window`).
+
+#![allow(missing_docs)]
+
+pub mod condor;
+pub mod peregrine;
+
+use std::cell::Cell;
+use std::sync::{
+    atomic::{AtomicU64, AtomicUsize, Ordering},
+    mpsc::{self, SyncSender, TrySendError},
+    Arc, OnceLock,
+};
+use std::time::Instant;
+
+/// Actual execution tier recorded for the most recent `EbpfVm::execute_program` call.
+pub const TIER_T0_PARROT: u8 = 0;
+pub const TIER_T0_LEGACY: u8 = 1;
+pub const TIER_T1_CONDOR: u8 = 2;
+pub const TIER_T2_PEREGRINE: u8 = 3;
+pub const TIER_PGO_SAMPLE: u8 = 4;
+pub const TIER_INTERPRETED: u8 = 5;
+
+/// A/B target bucket (`0` = T0, `1` = T1, `2` = T2, `255` = A/B disabled / unassigned).
+pub const AB_TARGET_NONE: u8 = 255;
+
+/// Live A/B routing mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AviaryAbMode {
+    /// Normal production tiering (always run the highest ready tier).
+    Off,
+    /// Per-invocation round-robin across `ab_tiers` for every Tier-1-ready program.
+    Call,
+    /// Wall-clock window rotation every `ab_window_secs` across `ab_tiers`.
+    Window,
+}
+
+/// Snapshot of runtime Aviary configuration resolved once from environment variables.
+#[derive(Clone, Debug)]
+pub struct AviaryConfig {
+    pub condor_enabled: bool,
+    pub peregrine_enabled: bool,
+    pub async_compile: bool,
+    pub compile_threads: usize,
+    pub max_t1_programs: usize,
+    pub ab_mode: AviaryAbMode,
+    pub ab_tiers: Vec<u8>,
+    pub ab_window_secs: u64,
+}
+
+static AVIARY_CONFIG: OnceLock<AviaryConfig> = OnceLock::new();
+static START_INSTANT: OnceLock<Instant> = OnceLock::new();
+
+fn env_flag(name: &str) -> Option<bool> {
+    std::env::var(name).ok().map(|v| {
+        let s = v.trim().to_ascii_lowercase();
+        !matches!(s.as_str(), "" | "0" | "false" | "off" | "no")
+    })
+}
+
+fn env_u64(name: &str) -> Option<u64> {
+    std::env::var(name).ok().and_then(|v| v.trim().parse().ok())
+}
+
+/// Lazily initializes and returns global Aviary configuration from environment variables.
+pub fn config() -> &'static AviaryConfig {
+    AVIARY_CONFIG.get_or_init(|| {
+        let _ = START_INSTANT.set(Instant::now());
+
+        let ab_dir_set = std::env::var("AVIARY_AB_DIR")
+            .ok()
+            .is_some_and(|s| !s.trim().is_empty());
+        let mode_str = std::env::var("AVIARY_MODE")
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase());
+        let aviary_env = env_flag("AVIARY");
+        let condor_env = env_flag("CONDOR_ENABLE");
+        let peregrine_env = env_flag("PEREGRINE_ENABLE");
+
+        let (condor_enabled, peregrine_enabled) = match mode_str.as_deref() {
+            Some("off") | Some("none") | Some("0") => (false, false),
+            Some("condor") | Some("t1") => (true, false),
+            Some("peregrine") | Some("t2") | Some("all") | Some("ab") => (true, true),
+            _ => {
+                let c = aviary_env
+                    .or(condor_env)
+                    .unwrap_or(ab_dir_set);
+                let p = if !c {
+                    false
+                } else {
+                    peregrine_env.unwrap_or(true)
+                };
+                (c, p)
+            }
+        };
+
+        let async_compile = env_flag("AVIARY_ASYNC").unwrap_or(true);
+        let compile_threads = env_u64("AVIARY_COMPILE_THREADS")
+            .map(|v| (v as usize).clamp(1, 16))
+            .unwrap_or(4);
+        let max_t1_programs = env_u64("AVIARY_MAX_T1_PROGRAMS")
+            .map(|v| v as usize)
+            .unwrap_or(64);
+
+        let ab_mode = match std::env::var("AVIARY_AB_MODE")
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("call") | Some("per_call") | Some("interleaved") => AviaryAbMode::Call,
+            Some("window") | Some("slot") => AviaryAbMode::Window,
+            Some("off") | Some("none") | Some("0") => AviaryAbMode::Off,
+            _ => {
+                if ab_dir_set {
+                    AviaryAbMode::Call
+                } else {
+                    AviaryAbMode::Off
+                }
+            }
+        };
+
+        let ab_tiers: Vec<u8> = std::env::var("AVIARY_AB_TIERS")
+            .ok()
+            .map(|s| {
+                s.split(',')
+                    .filter_map(|p| p.trim().parse::<u8>().ok())
+                    .filter(|&t| t <= 2)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                if peregrine_enabled {
+                    vec![0, 1, 2]
+                } else {
+                    vec![0, 1]
+                }
+            });
+
+        let ab_window_secs = env_u64("AVIARY_AB_WINDOW_SECS")
+            .unwrap_or(10)
+            .max(1);
+
+        // Apply promotion thresholds to Condor & Peregrine atomics.
+        if let Some(cu) = env_u64("AVIARY_PROMOTE_CU") {
+            condor::set_promote_cu(cu);
+        }
+        if let Some(calls) = env_u64("AVIARY_PROMOTE_CALLS") {
+            condor::set_promote_calls(calls);
+        }
+        if let Some(cu) = env_u64("AVIARY_T2_PROMOTE_CU") {
+            peregrine::set_promote_cu(cu);
+        }
+        if let Some(calls) = env_u64("AVIARY_T2_PROMOTE_CALLS") {
+            peregrine::set_promote_calls(calls);
+        }
+        if let Some(max_specs) = env_u64("AVIARY_T2_MAX_SPECS") {
+            peregrine::set_max_specs(max_specs);
+        }
+        if let Some(samples) = env_u64("AVIARY_T2_SAMPLE_CALLS") {
+            peregrine::set_sample_calls(samples);
+        }
+
+        if condor_enabled {
+            condor::set_enabled(true);
+            condor::set_telemetry_enabled(true);
+        }
+        if peregrine_enabled {
+            peregrine::set_enabled(true);
+        }
+
+        if condor_enabled {
+            eprintln!(
+                "[AVIARY] initialized: condor={} peregrine={} async={} threads={} max_t1={} ab_mode={:?} ab_tiers={:?} ab_window={}s",
+                condor_enabled,
+                peregrine_enabled,
+                async_compile,
+                compile_threads,
+                max_t1_programs,
+                ab_mode,
+                ab_tiers,
+                ab_window_secs,
+            );
+        }
+
+        AviaryConfig {
+            condor_enabled,
+            peregrine_enabled,
+            async_compile,
+            compile_threads,
+            max_t1_programs,
+            ab_mode,
+            ab_tiers,
+            ab_window_secs,
+        }
+    })
+}
+
+/// Ensures env-var configuration has been loaded (cheap fast-path after first call).
+#[inline(always)]
+pub fn ensure_init() {
+    if AVIARY_CONFIG.get().is_none() {
+        let _ = config();
+    }
+}
+
+/// Execution metadata captured by `EbpfVm::execute_program` for the caller (e.g. Agave `vm.rs`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AviaryExecInfo {
+    pub actual_tier: u8,
+    pub ab_target: u8,
+    pub t1_ready: bool,
+    pub t2_ready: bool,
+    pub prog_key: usize,
+}
+
+thread_local! {
+    static LAST_EXEC_INFO: Cell<AviaryExecInfo> = const { Cell::new(AviaryExecInfo {
+        actual_tier: TIER_INTERPRETED,
+        ab_target: AB_TARGET_NONE,
+        t1_ready: false,
+        t2_ready: false,
+        prog_key: 0,
+    }) };
+    static AB_CALL_SEQ: Cell<u64> = const { Cell::new(0) };
+}
+
+#[inline(always)]
+pub(crate) fn set_last_exec_info(info: AviaryExecInfo) {
+    LAST_EXEC_INFO.with(|c| c.set(info));
+}
+
+/// Returns the `AviaryExecInfo` for the most recent `EbpfVm::execute_program` call on this thread.
+#[inline(always)]
+pub fn take_last_exec_info() -> AviaryExecInfo {
+    LAST_EXEC_INFO.with(|c| {
+        let v = c.get();
+        c.set(AviaryExecInfo {
+            actual_tier: TIER_INTERPRETED,
+            ab_target: AB_TARGET_NONE,
+            t1_ready: false,
+            t2_ready: false,
+            prog_key: 0,
+        });
+        v
+    })
+}
+
+/// Selects the maximum execution tier `(max_tier, ab_target)` for this invocation under A/B mode.
+///
+/// - When `ab_mode == Off`: returns `(2, AB_TARGET_NONE)` (normal full tiering).
+/// - When `ab_mode == Call`: round-robins across `ab_tiers` for every call (returns `(target, target)`).
+/// - When `ab_mode == Window`: selects the tier for the current `ab_window_secs` wall-clock window.
+#[inline(always)]
+pub(crate) fn select_ab_tier() -> (u8, u8) {
+    let cfg = config();
+    match cfg.ab_mode {
+        AviaryAbMode::Off => (2, AB_TARGET_NONE),
+        AviaryAbMode::Call => {
+            let n = cfg.ab_tiers.len() as u64;
+            let seq = AB_CALL_SEQ.with(|c| {
+                let s = c.get();
+                c.set(s.wrapping_add(1));
+                s
+            });
+            let target = cfg.ab_tiers[(seq % n) as usize];
+            (target, target)
+        }
+        AviaryAbMode::Window => {
+            let n = cfg.ab_tiers.len() as u64;
+            let elapsed = START_INSTANT
+                .get()
+                .map(|t| t.elapsed().as_secs())
+                .unwrap_or(0);
+            let slot_idx = (elapsed / cfg.ab_window_secs) % n;
+            let target = cfg.ab_tiers[slot_idx as usize];
+            (target, target)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Global bounded asynchronous background compiler pool (Tier 1 & Tier 2)
+// ---------------------------------------------------------------------------
+
+/// Snapshot of Aviary background compiler pool statistics.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AviaryPoolStats {
+    pub t1_queued: u64,
+    pub t1_compiling: u64,
+    pub t1_ready: u64,
+    pub t1_failed: u64,
+    pub t1_compile_ms_total: u64,
+    pub t2_queued: u64,
+    pub t2_compiling: u64,
+    pub t2_ready: u64,
+    pub t2_failed: u64,
+    pub t2_compile_ms_total: u64,
+    pub queue_dropped: u64,
+}
+
+static STAT_T1_QUEUED: AtomicU64 = AtomicU64::new(0);
+static STAT_T1_COMPILING: AtomicU64 = AtomicU64::new(0);
+static STAT_T1_READY: AtomicU64 = AtomicU64::new(0);
+static STAT_T1_FAILED: AtomicU64 = AtomicU64::new(0);
+static STAT_T1_COMPILE_MS: AtomicU64 = AtomicU64::new(0);
+static STAT_T2_QUEUED: AtomicU64 = AtomicU64::new(0);
+static STAT_T2_COMPILING: AtomicU64 = AtomicU64::new(0);
+static STAT_T2_READY: AtomicU64 = AtomicU64::new(0);
+static STAT_T2_FAILED: AtomicU64 = AtomicU64::new(0);
+static STAT_T2_COMPILE_MS: AtomicU64 = AtomicU64::new(0);
+static STAT_QUEUE_DROPPED: AtomicU64 = AtomicU64::new(0);
+static T1_CLAIMED_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns a point-in-time snapshot of Aviary background compiler pool counters.
+pub fn pool_stats() -> AviaryPoolStats {
+    AviaryPoolStats {
+        t1_queued: STAT_T1_QUEUED.load(Ordering::Relaxed),
+        t1_compiling: STAT_T1_COMPILING.load(Ordering::Relaxed),
+        t1_ready: STAT_T1_READY.load(Ordering::Relaxed),
+        t1_failed: STAT_T1_FAILED.load(Ordering::Relaxed),
+        t1_compile_ms_total: STAT_T1_COMPILE_MS.load(Ordering::Relaxed),
+        t2_queued: STAT_T2_QUEUED.load(Ordering::Relaxed),
+        t2_compiling: STAT_T2_COMPILING.load(Ordering::Relaxed),
+        t2_ready: STAT_T2_READY.load(Ordering::Relaxed),
+        t2_failed: STAT_T2_FAILED.load(Ordering::Relaxed),
+        t2_compile_ms_total: STAT_T2_COMPILE_MS.load(Ordering::Relaxed),
+        queue_dropped: STAT_QUEUE_DROPPED.load(Ordering::Relaxed),
+    }
+}
+
+pub(crate) fn try_claim_t1_budget() -> bool {
+    let max = config().max_t1_programs;
+    let mut cur = T1_CLAIMED_COUNT.load(Ordering::Relaxed);
+    loop {
+        if cur >= max {
+            return false;
+        }
+        match T1_CLAIMED_COUNT.compare_exchange_weak(
+            cur,
+            cur + 1,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return true,
+            Err(next) => cur = next,
+        }
+    }
+}
+
+pub(crate) fn release_t1_budget() {
+    T1_CLAIMED_COUNT.fetch_sub(1, Ordering::Relaxed);
+}
+
+pub(crate) enum CompileJob {
+    Tier1 {
+        exec_ptr: usize,
+        slot: Arc<condor::CondorSlot>,
+        snapshot: condor::ProgramSnapshot,
+    },
+    Tier2 {
+        exec_ptr: usize,
+        slot: Arc<condor::CondorSlot>,
+        tier1: Arc<condor::CondorCompiled>,
+        snapshot: condor::ProgramSnapshot,
+        disc: peregrine::DiscKey,
+        guard: peregrine::PeregrineGuard,
+        trace: peregrine::PgoTrace,
+    },
+}
+
+struct WorkerPool {
+    tx: SyncSender<CompileJob>,
+}
+
+static WORKER_POOL: OnceLock<WorkerPool> = OnceLock::new();
+
+fn worker_pool() -> &'static WorkerPool {
+    WORKER_POOL.get_or_init(|| {
+        let num_threads = config().compile_threads;
+        let (tx, rx) = mpsc::sync_channel::<CompileJob>(128);
+        let shared_rx = Arc::new(std::sync::Mutex::new(rx));
+        for tid in 0..num_threads {
+            let rx_clone = Arc::clone(&shared_rx);
+            let _ = std::thread::Builder::new()
+                .name(format!("aviary-cc-{tid}"))
+                .spawn(move || loop {
+                    let job = {
+                        let guard = rx_clone.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.recv()
+                    };
+                    let Ok(job) = job else {
+                        break;
+                    };
+                    run_compile_job(job);
+                });
+        }
+        WorkerPool { tx }
+    })
+}
+
+fn run_compile_job(job: CompileJob) {
+    match job {
+        CompileJob::Tier1 {
+            exec_ptr,
+            slot,
+            snapshot,
+        } => {
+            STAT_T1_QUEUED.fetch_sub(1, Ordering::Relaxed);
+            STAT_T1_COMPILING.fetch_add(1, Ordering::Relaxed);
+            let t0 = Instant::now();
+            let res = condor::compile_snapshot(&snapshot);
+            let ms = t0.elapsed().as_millis() as u64;
+            STAT_T1_COMPILING.fetch_sub(1, Ordering::Relaxed);
+            STAT_T1_COMPILE_MS.fetch_add(ms, Ordering::Relaxed);
+            match res {
+                Ok(compiled) => {
+                    STAT_T1_READY.fetch_add(1, Ordering::Relaxed);
+                    slot.publish_compiled(exec_ptr, compiled, ms);
+                }
+                Err(err) => {
+                    STAT_T1_FAILED.fetch_add(1, Ordering::Relaxed);
+                    slot.mark_failed(exec_ptr, &err);
+                }
+            }
+        }
+        CompileJob::Tier2 {
+            exec_ptr,
+            slot,
+            tier1,
+            snapshot,
+            disc,
+            guard,
+            trace,
+        } => {
+            STAT_T2_QUEUED.fetch_sub(1, Ordering::Relaxed);
+            STAT_T2_COMPILING.fetch_add(1, Ordering::Relaxed);
+            let t0 = Instant::now();
+            let res = peregrine::compile_peregrine_spec_from_snapshot(
+                &snapshot, &tier1, guard, trace,
+            );
+            let ms = t0.elapsed().as_millis() as u64;
+            STAT_T2_COMPILING.fetch_sub(1, Ordering::Relaxed);
+            STAT_T2_COMPILE_MS.fetch_add(ms, Ordering::Relaxed);
+            match res {
+                Ok(compiled) => {
+                    STAT_T2_READY.fetch_add(1, Ordering::Relaxed);
+                    slot.peregrine.publish_spec(exec_ptr, disc, compiled);
+                }
+                Err(err) => {
+                    STAT_T2_FAILED.fetch_add(1, Ordering::Relaxed);
+                    if std::env::var("CONDOR_DIAG").is_ok() {
+                        eprintln!("[PEREGRINE] async compile failed for disc {:?}: {}", disc, err);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn submit_tier1(
+    exec_ptr: usize,
+    slot: Arc<condor::CondorSlot>,
+    snapshot: condor::ProgramSnapshot,
+) -> bool {
+    STAT_T1_QUEUED.fetch_add(1, Ordering::Relaxed);
+    match worker_pool().tx.try_send(CompileJob::Tier1 {
+        exec_ptr,
+        slot,
+        snapshot,
+    }) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+            STAT_T1_QUEUED.fetch_sub(1, Ordering::Relaxed);
+            STAT_QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    }
+}
+
+pub(crate) fn submit_tier2(
+    exec_ptr: usize,
+    slot: Arc<condor::CondorSlot>,
+    tier1: Arc<condor::CondorCompiled>,
+    snapshot: condor::ProgramSnapshot,
+    disc: peregrine::DiscKey,
+    guard: peregrine::PeregrineGuard,
+    trace: peregrine::PgoTrace,
+) -> bool {
+    STAT_T2_QUEUED.fetch_add(1, Ordering::Relaxed);
+    match worker_pool().tx.try_send(CompileJob::Tier2 {
+        exec_ptr,
+        slot,
+        tier1,
+        snapshot,
+        disc,
+        guard,
+        trace,
+    }) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+            STAT_T2_QUEUED.fetch_sub(1, Ordering::Relaxed);
+            STAT_QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    }
+}

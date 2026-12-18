@@ -468,6 +468,26 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
         self.due_insn_count = 0;
         self.program_result = ProgramResult::Ok(0);
 
+        #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+        let mut aviary_actual_tier: u8 = crate::aviary::TIER_INTERPRETED;
+        #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+        let mut aviary_ab_target: u8 = crate::aviary::AB_TARGET_NONE;
+        #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+        let mut aviary_t1_ready: bool = false;
+        #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+        let mut aviary_t2_ready: bool = false;
+        #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+        let mut aviary_should_promote_t1: bool = false;
+        #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+        let mut peregrine_hit: Option<crate::aviary::peregrine::DiscKey> = None;
+        #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+        let mut peregrine_t1_fd: Option<crate::aviary::peregrine::FastDisc> = None;
+        #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+        let mut peregrine_sample: Option<(
+            Option<crate::aviary::peregrine::ParsedInput>,
+            crate::aviary::peregrine::PgoTrace,
+        )> = None;
+
         'execute: loop {
             match *mode {
                 ExecutionMode::Interpreted => {
@@ -489,8 +509,63 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                     let Some(compiled_program) = executable.get_compiled_program() else {
                         return (0, ProgramResult::Err(EbpfError::JitNotCompiled));
                     };
+                    #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+                    {
+                        crate::aviary::ensure_init();
+                        if crate::aviary::condor::is_enabled() {
+                            let (ab_max_tier, ab_target) = crate::aviary::select_ab_tier();
+                            aviary_ab_target = ab_target;
+                            if let Some(condor_prog) = executable.condor.get_compiled_ref() {
+                                aviary_t1_ready = true;
+                                aviary_t2_ready = executable.condor.peregrine.has_specs();
+                                if ab_max_tier >= 2 && crate::aviary::peregrine::is_enabled() {
+                                    if let Some(dk) = executable
+                                        .condor
+                                        .peregrine
+                                        .try_dispatch(executable, condor_prog, self)
+                                    {
+                                        peregrine_hit = Some(dk);
+                                        aviary_actual_tier = crate::aviary::TIER_T2_PEREGRINE;
+                                        break 'execute;
+                                    }
+                                    if let Some(sample) = executable.condor.peregrine.try_pgo_sample(
+                                        executable,
+                                        condor_prog,
+                                        self,
+                                        call_frames,
+                                    ) {
+                                        peregrine_sample = Some(sample);
+                                        aviary_actual_tier = crate::aviary::TIER_PGO_SAMPLE;
+                                        break 'execute;
+                                    }
+                                    if crate::aviary::condor::TELEMETRY_ENABLED
+                                        .load(std::sync::atomic::Ordering::Relaxed)
+                                    {
+                                        peregrine_t1_fd =
+                                            crate::aviary::peregrine::fast_extract_disc_from_vm(
+                                                self,
+                                            );
+                                    }
+                                    aviary_actual_tier = crate::aviary::TIER_T1_CONDOR;
+                                    condor_prog.invoke(executable, self);
+                                    break 'execute;
+                                } else if ab_max_tier >= 1 {
+                                    aviary_actual_tier = crate::aviary::TIER_T1_CONDOR;
+                                    condor_prog.invoke(executable, self);
+                                    break 'execute;
+                                }
+                                // ab_max_tier == 0: intentional A/B baseline arm -> fall through to Tier 0!
+                            } else {
+                                aviary_should_promote_t1 = true;
+                            }
+                        }
+                    }
                     #[cfg(target_arch = "x86_64")]
                     if compiled_program.parrot {
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            aviary_actual_tier = crate::aviary::TIER_T0_PARROT;
+                        }
                         break 'execute compiled_program.parrot_invoke(executable, self);
                     }
                     cfg_select! {
@@ -512,6 +587,7 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                                     return (0, ProgramResult::Err(error));
                                 }
                             }
+                            aviary_actual_tier = crate::aviary::TIER_T0_LEGACY;
                             self.memory_mapping = self.context().active_mapping();
                             let registers = self.registers;
                             compiled_program.invoke(executable.get_config(), self, registers);
@@ -545,6 +621,54 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
         let instruction_count = initial_insn_count.saturating_sub(context.get_remaining());
         let mut result = ProgramResult::Ok(0);
         std::mem::swap(&mut result, &mut self.program_result);
+
+        #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+        {
+            let ep = std::ptr::from_ref(executable) as usize;
+            crate::aviary::set_last_exec_info(crate::aviary::AviaryExecInfo {
+                actual_tier: aviary_actual_tier,
+                ab_target: aviary_ab_target,
+                t1_ready: aviary_t1_ready,
+                t2_ready: aviary_t2_ready,
+                prog_key: ep,
+            });
+            if aviary_should_promote_t1 {
+                crate::aviary::condor::CondorSlot::record_parrot_and_maybe_promote(
+                    &executable.condor,
+                    executable,
+                    instruction_count,
+                );
+            } else if aviary_actual_tier == crate::aviary::TIER_T1_CONDOR {
+                executable.condor.record_condor_run(ep, instruction_count);
+                if crate::aviary::peregrine::is_enabled() {
+                    executable
+                        .condor
+                        .peregrine
+                        .record_tier1_feedback(peregrine_t1_fd, instruction_count);
+                }
+            } else if aviary_actual_tier == crate::aviary::TIER_T2_PEREGRINE {
+                executable.condor.record_condor_run(ep, instruction_count);
+                if let Some(dk) = peregrine_hit {
+                    executable
+                        .condor
+                        .peregrine
+                        .record_tier2_hit(ep, dk, instruction_count);
+                }
+            } else if aviary_actual_tier == crate::aviary::TIER_PGO_SAMPLE {
+                if let (Some((parsed, trace)), Some(tier1_arc)) =
+                    (peregrine_sample, executable.condor.get_compiled())
+                {
+                    executable.condor.peregrine.finish_pgo_sample(
+                        &executable.condor,
+                        executable,
+                        &tier1_arc,
+                        parsed,
+                        trace,
+                    );
+                }
+            }
+        }
+
         (instruction_count, result)
     }
 

@@ -302,6 +302,9 @@ pub struct Executable<C: ContextObject> {
     loader: Arc<BuiltinProgram<C>>,
     /// Compiled program and argument
     pub(crate) compiled_program: std::sync::Mutex<Option<Arc<JitProgram>>>,
+    /// Aviary Tier-1 (Condor) & Tier-2 (Peregrine) compilation state
+    #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+    pub condor: Arc<crate::aviary::condor::CondorSlot>,
 }
 
 impl<C: PartialEq + ContextObject> PartialEq for Executable<C> {
@@ -482,6 +485,8 @@ impl<C: ContextObject> Executable<C> {
             function_registry,
             loader,
             compiled_program: None.into(),
+            #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+            condor: Arc::new(crate::aviary::condor::CondorSlot::new()),
         })
     }
 
@@ -637,6 +642,8 @@ impl<C: ContextObject> Executable<C> {
             function_registry,
             loader,
             compiled_program: None.into(),
+            #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+            condor: Arc::new(crate::aviary::condor::CondorSlot::new()),
         })
     }
 
@@ -796,6 +803,8 @@ impl<C: ContextObject> Executable<C> {
             function_registry,
             loader,
             compiled_program: None.into(),
+            #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+            condor: Arc::new(crate::aviary::condor::CondorSlot::new()),
         })
     }
 

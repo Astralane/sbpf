@@ -521,6 +521,8 @@ pub struct MemoryMapping {
     region_addresses: Box<[u64]>,
 
     regions: Box<[MemoryRegion]>,
+    /// Incremented whenever regions are replaced/mutated (used by Aviary fast-path cache).
+    generation: u64,
 }
 
 impl fmt::Debug for MemoryMapping {
@@ -561,6 +563,7 @@ impl MemoryMapping {
             region_index_lookup: vec![0; len].into_boxed_slice(),
             region_addresses: vec![0; len].into_boxed_slice(),
             regions,
+            generation: 0,
         };
         // The regions are sorted and do not overlap by construction.
         mapping.construct_eytzinger_order(0, 0);
@@ -776,7 +779,14 @@ impl MemoryMapping {
     /// above.
     pub unsafe fn get_regions_mut(&mut self) -> &mut [MemoryRegion] {
         self.initialized = false;
+        self.generation = self.generation.wrapping_add(1);
         &mut self.regions
+    }
+
+    /// Returns the mutation generation counter of this mapping.
+    #[inline(always)]
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Replaces the `MemoryRegion` at the given index
@@ -802,6 +812,7 @@ impl MemoryMapping {
             return Err(EbpfError::InvalidMemoryRegion(index));
         }
         self.regions[index] = region;
+        self.generation = self.generation.wrapping_add(1);
         self.cache.get_mut().flush();
         Ok(())
     }

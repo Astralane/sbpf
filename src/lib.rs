@@ -28,6 +28,8 @@ extern crate thiserror;
 pub mod aligned_memory;
 mod asm_parser;
 pub mod assembler;
+#[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
+pub mod aviary;
 #[cfg(target_arch = "x86_64")]
 pub mod codegen;
 #[cfg(feature = "debugger")]
