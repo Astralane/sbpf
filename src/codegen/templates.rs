@@ -2,6 +2,7 @@
 
 use super::arch::{self, TemplateRelocation, MAX_RELOCATIONS};
 use super::generate::TemplateOpcode;
+use super::syscall_table::SyscallTable;
 use crate::ebpf;
 use crate::elf::Executable;
 use crate::error::EbpfError;
@@ -23,6 +24,12 @@ pub(super) struct Instantiation<'a> {
     pub(super) pc: usize,
     /// The `off` field of the instruction.
     pub(super) off: i16,
+    /// The `imm` field of the instruction.
+    pub(super) imm: u32,
+    /// The syscalls of the loader that the program is compiled for.
+    pub(super) syscalls: &'a SyscallTable,
+    /// The machine code of [`AuxTemplate::InternalCallReturn`].
+    pub(super) call_return: &'a [u8],
     /// See [`JitProgram::random_key`].
     pub(super) random_key: u32,
 }
@@ -30,6 +37,12 @@ pub(super) struct Instantiation<'a> {
 /// What the first pass of [`JitTemplates::compile`] needs to know about a template.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TemplateLayout {
+    /// How much machine code instantiating the template makes.
+    ///
+    /// That is the length of the code of the template, except for the head of an inline internal
+    /// call: its relocations append [`AuxTemplate::InternalCallReturn`] to it, which this
+    /// includes. That way the passes of [`JitTemplates::compile`] have nothing to do for the
+    /// calls that they do not do for every instruction.
     pub(super) bytes: u8,
     pub(super) num_relocations: u8,
     /// Size of the BPF instruction this template is for, minus one.
@@ -41,7 +54,7 @@ pub(super) struct TemplateLayout {
 }
 
 impl TemplateLayout {
-    /// Length of the machine code.
+    /// Length of the machine code, see [`Self::bytes`].
     pub(super) fn len(self) -> usize {
         usize::from(self.bytes)
     }
@@ -57,15 +70,22 @@ pub(super) enum AuxTemplate {
     Noop,
     /// Inserted ahead of an instruction to check the instruction meter.
     MeterCheckpoint,
+    /// Where the callee of an inline internal call returns to. Not instantiated on its own: the
+    /// relocations of the head of the call append it, see [`TemplateLayout::bytes`].
+    InternalCallReturn,
 }
 
 impl AuxTemplate {
-    const COUNT: usize = 3;
-    pub(super) const ALL: [Self; Self::COUNT] =
-        [Self::ExecutionOverrun, Self::Noop, Self::MeterCheckpoint];
+    const COUNT: usize = 4;
+    pub(super) const ALL: [Self; Self::COUNT] = [
+        Self::ExecutionOverrun,
+        Self::Noop,
+        Self::MeterCheckpoint,
+        Self::InternalCallReturn,
+    ];
 
     /// Index within `JitTemplates`.
-    const fn index(self) -> usize {
+    pub(super) const fn index(self) -> usize {
         TemplateOpcode::COUNT.wrapping_add(self as usize)
     }
 }
@@ -271,12 +291,18 @@ impl<const SIZE: usize> JitTemplates<SIZE> {
         let mut program = UnsealedJitProgram::pooled_uninit(pc_sec.len(), code_capacity);
 
         let text = program.text_section_mut();
+        let call_return = AuxTemplate::InternalCallReturn;
         let mut at = Instantiation {
             pc_section: &pc_sec,
             island: [0; arch::IslandEntry::COUNT],
             position: 0,
             pc: 0,
             off: 0,
+            imm: 0,
+            // The compiled program can only be executed along with `executable`, that is, with the
+            // very same table (see `arch::enter`).
+            syscalls: executable.get_loader().syscall_table(),
+            call_return: &self.code[call_return.index()][..self.aux_layout(call_return).len()],
             random_key,
         };
         self.emit_island(text, &mut at);
@@ -294,6 +320,7 @@ impl<const SIZE: usize> JitTemplates<SIZE> {
             }
             at.pc = pc;
             at.off = (insn >> 16) as i16;
+            at.imm = (insn >> 32) as u32;
             if entry & PADDING_DUE != 0 {
                 if entry & ISLAND_DUE != 0 {
                     self.emit_island(text, &mut at);
@@ -324,7 +351,7 @@ impl<const SIZE: usize> JitTemplates<SIZE> {
         self.layouts[opcode.index()]
     }
 
-    fn aux_layout(&self, template: AuxTemplate) -> TemplateLayout {
+    pub(super) fn aux_layout(&self, template: AuxTemplate) -> TemplateLayout {
         self.layouts[template.index()]
     }
 
@@ -348,9 +375,9 @@ impl<const SIZE: usize> JitTemplates<SIZE> {
         let layout = self.layouts[index];
         let len = layout.len();
         let start = at.position;
-        let out = text
+        let (out, beyond) = text
             .get_mut(start..)
-            .and_then(|rest| rest.first_chunk_mut::<SIZE>())
+            .and_then(|rest| rest.split_first_chunk_mut::<SIZE>())
             .expect("JIT output size miscalculated!");
         // Most of the templates are short, so they only get the first (fixed size) copy. The two
         // copies are disjoint so that they do not get merged into a single variable size memcpy.
@@ -364,10 +391,31 @@ impl<const SIZE: usize> JitTemplates<SIZE> {
         }
         let relocations = &self.relocations[index][..usize::from(layout.num_relocations)];
         for relocation in relocations {
-            relocation.apply(&self.code[index], out, at);
+            relocation.apply(&self.code[index], out, beyond, at);
         }
         at.position = start.wrapping_add(len);
     }
+}
+
+/// Where in `pc_section` (of [`JitTemplates::analyze`]) is the machine code of the instruction
+/// that the `CALL_IMM` at `pc` with the relative target `imm` calls. `None` if that is not an
+/// instruction of the program.
+///
+/// The targets outside of the program, and the second halves of the 16 byte instructions, are for
+/// the supporting code to fail on.
+pub(super) fn internal_call_target(pc_section: &[u32], pc: usize, imm: u32) -> Option<u32> {
+    let target_pc = pc
+        .checked_add_signed((imm as i32 as isize).wrapping_add(1))
+        .filter(|&target_pc| target_pc < pc_section.len())?;
+    // The machine code of the instructions is in the order of the instructions, so the entries of
+    // `pc_section` never decrease from one instruction to the next. The only exception is the
+    // entry of the second half of a 16 byte instruction, as it refers to the island preceding the
+    // instruction.
+    let offset = |pc: usize| pc_section[pc] & !PADDING_DUE;
+    target_pc
+        .checked_sub(1)
+        .is_none_or(|previous_pc| offset(previous_pc) <= offset(target_pc))
+        .then(|| offset(target_pc))
 }
 
 pub(super) struct TemplateBuilder<'a, const SIZE: usize> {
@@ -405,5 +453,97 @@ impl<const SIZE: usize> TemplateBuilder<'_, SIZE> {
     pub(super) fn push(&mut self, byte: u8) {
         self.code[self.layout.len()] = byte;
         self.layout.bytes = self.layout.bytes.checked_add(1).unwrap();
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::codegen::generate::jit_templates;
+    use crate::program::SBPFVersion;
+
+    /// The offsets of the loads and stores are chosen by the program, so they must only make it
+    /// into the machine code with the key of the program added.
+    #[test]
+    fn memory_offsets_are_keyed() {
+        fn contains(code: &[u8], value: i32) -> bool {
+            code.windows(4).any(|window| window == value.to_le_bytes())
+        }
+        const OFF: i16 = 0x1234;
+        const KEY: u32 = 0x0abc_0000;
+        let syscalls = SyscallTable::new(&[]);
+        for &version in SBPFVersion::ALL {
+            let templates = jit_templates(version);
+            let (load, store_imm, store_reg) = if version.move_memory_instruction_classes() {
+                (ebpf::LD_8B_REG, ebpf::ST_8B_IMM, ebpf::ST_8B_REG)
+            } else {
+                (ebpf::LD_DW_REG, ebpf::ST_DW_IMM, ebpf::ST_DW_REG)
+            };
+            for op in [load, store_imm, store_reg] {
+                // Through `r10` and through another register.
+                for (dst, src) in [(1, 10), (10, 1), (1, 2)] {
+                    let opcode = TemplateOpcode(u16::from(op) | dst << 8 | src << 12);
+                    if opcode.is_invalid(version) {
+                        continue;
+                    }
+                    let instantiate = |off: i16, random_key: u32| {
+                        let mut text = vec![0; 2 * arch::MAX_JIT_TEMPLATE_SIZE];
+                        let mut at = Instantiation {
+                            pc_section: &[],
+                            island: templates.island_at(0),
+                            position: 0,
+                            pc: 0,
+                            off,
+                            imm: 0,
+                            syscalls: &syscalls,
+                            call_return: &[],
+                            random_key,
+                        };
+                        templates.emit(&mut text, &mut at, opcode.index());
+                        text.truncate(at.position);
+                        text
+                    };
+                    let code = instantiate(OFF, KEY);
+                    assert!(!contains(&code, i32::from(OFF)));
+                    assert!(!contains(&code, i32::from(OFF) + 1));
+                    // The field is there, and nothing else depends on the offset.
+                    let keyed = i32::from(OFF) + KEY as i32;
+                    assert!(contains(&code, keyed) || contains(&code, keyed + 1));
+                    let other = instantiate(OFF + 0x100, KEY);
+                    assert_eq!(code.len(), other.len());
+                    let differing = code.iter().zip(&other).filter(|(a, b)| a != b).count();
+                    assert!((1..=2).contains(&differing), "{}", differing);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn internal_call_targets() {
+        // Two instructions, a 16 byte one that the island at 8 precedes, one without any machine
+        // code, and two more.
+        let pc_section = [
+            40,
+            44 | NOOP_DUE,
+            48,
+            8,
+            60 | CHECKPOINT_DUE | NOOP_DUE,
+            60,
+            63,
+        ];
+        let target = |pc: usize, target_pc: isize| {
+            let imm = target_pc.wrapping_sub(pc as isize).wrapping_sub(1);
+            internal_call_target(&pc_section, pc, imm as u32)
+        };
+        for pc in 0..pc_section.len() {
+            for target_pc in -2..9 {
+                let expected = matches!(target_pc, 0 | 1 | 2 | 4 | 5 | 6)
+                    .then(|| pc_section[target_pc as usize] & !PADDING_DUE);
+                assert_eq!(target(pc, target_pc), expected, "{pc} to {target_pc}");
+            }
+            for imm in [i32::MIN as u32, i32::MAX as u32] {
+                assert_eq!(internal_call_target(&pc_section, pc, imm), None);
+            }
+        }
     }
 }

@@ -226,6 +226,19 @@ pub(super) trait Generator {
     /// the address of the next instruction (from `load_next_insn_addr`).
     fn bpf_taken_branch(&mut self, next_insn_in_temp: bool);
 
+    /// Generate the code for a syscall of the versions with static syscalls, with the address of
+    /// the next instruction in `RTEMP` (from `load_next_insn_addr`).
+    fn bpf_static_syscall(&mut self);
+
+    /// Generate the code for `CALL_IMM` of a BPF function at the pc-relative target in the `imm`
+    /// field. `RTEMP` has the address of the next instruction (from `load_next_insn_addr`).
+    fn bpf_internal_call(&mut self);
+
     /// The code generated so far checks the instruction meter.
     fn meter_checked(&mut self);
+
+    /// Whether the code is a template, each copy of which runs a single instruction that
+    /// `template_reloc` has patched its fields for. Otherwise the code runs every instruction
+    /// with its opcode, and has to read their fields as it runs.
+    fn is_template(&self) -> bool;
 }

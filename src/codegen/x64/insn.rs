@@ -524,8 +524,8 @@ pub(in crate::codegen) fn bpf_insn<G: Generator + ?Sized>(out: &mut G) {
             out.meter_checked();
             match (version.static_syscalls(), src.0) {
                 (false, _) => invoke_support(out, SupportingCode::get().v0v1v2_call_imm),
-                (true, 1) => invoke_support(out, SupportingCode::get().call_imm),
-                (true, 0) => invoke_support(out, SupportingCode::get().syscall),
+                (true, 1) => out.bpf_internal_call(),
+                (true, 0) => out.bpf_static_syscall(),
                 (true, _) => x64asm!(out; jmp ->sig_invalid_insn),
             }
         }
@@ -584,27 +584,16 @@ pub(in crate::codegen) fn bpf_insn<G: Generator + ?Sized>(out: &mut G) {
         {
             let size = AccessSize::of(op);
             let memory = &SupportingCode::get().memory;
-            let helper = match op & ebpf::BPF_CLS_MASK {
-                ebpf::BPF_LDX => memory.load(size, dst, src),
-                ebpf::BPF_ST => memory.store_imm(size, dst),
-                ebpf::BPF_STX => memory.store_reg(size, dst, src),
+            let (base, access, helper) = match op & ebpf::BPF_CLS_MASK {
+                ebpf::BPF_LDX => (src, Access::Load(dst), memory.load(size, dst, src)),
+                ebpf::BPF_ST => (dst, Access::StoreImm, memory.store_imm(size, dst)),
+                ebpf::BPF_STX => (dst, Access::StoreReg(src), memory.store_reg(size, dst, src)),
                 _ => unreachable!(),
             };
-            let fast_stack = !version.manual_stack_frame_bump();
-            match op & ebpf::BPF_CLS_MASK {
-                ebpf::BPF_LDX if fast_stack && src == Reg::FRAME_PTR => {
-                    stack_load(out, size, dst, helper)
-                }
-                ebpf::BPF_ST if fast_stack && dst == Reg::FRAME_PTR => {
-                    stack_store(out, size, None, helper)
-                }
-                ebpf::BPF_STX if fast_stack && dst == Reg::FRAME_PTR => {
-                    stack_store(out, size, Some(src), helper)
-                }
-                _ => {
-                    load_next_insn_addr(out);
-                    invoke_support(out, helper);
-                }
+            if base == Reg::FRAME_PTR && !version.manual_stack_frame_bump() {
+                stack_access(out, size, access, helper)
+            } else {
+                inline_access(out, size, base, access, helper)
             }
         }
         ebpf::LD_1B_REG
@@ -623,13 +612,13 @@ pub(in crate::codegen) fn bpf_insn<G: Generator + ?Sized>(out: &mut G) {
         {
             let size = AccessSize::of_v2_opcode(op);
             let memory = &SupportingCode::get().memory;
-            let helper = match (op & ebpf::BPF_CLS_MASK, op & ebpf::BPF_X) {
-                (ebpf::BPF_ALU32_LOAD, _) => memory.load(size, dst, src),
-                (_, ebpf::BPF_K) => memory.store_imm(size, dst),
-                (_, _) => memory.store_reg(size, dst, src),
+            let (base, access, helper) = match (op & ebpf::BPF_CLS_MASK, op & ebpf::BPF_X) {
+                (ebpf::BPF_ALU32_LOAD, _) => (src, Access::Load(dst), memory.load(size, dst, src)),
+                (_, ebpf::BPF_K) => (dst, Access::StoreImm, memory.store_imm(size, dst)),
+                (_, _) => (dst, Access::StoreReg(src), memory.store_reg(size, dst, src)),
             };
-            load_next_insn_addr(out);
-            invoke_support(out, helper);
+            // The programs of this version move `r10` themselves, so it is a base like any other.
+            inline_access(out, size, base, access, helper);
         }
 
         _ => invalid_insn(out),
@@ -648,6 +637,9 @@ pub(in crate::codegen) fn aux_template<G: Generator + ?Sized>(out: &mut G, templ
         AuxTemplate::MeterCheckpoint => {
             load_next_insn_addr(out);
             bpf_validate_meter(out);
+        }
+        AuxTemplate::InternalCallReturn => {
+            unreachable!("generated ahead of the others by `jit_internal_call_return`")
         }
     }
 }
@@ -692,6 +684,29 @@ pub(in crate::codegen) fn jit_taken_branch<G: Generator + ?Sized>(
     x64asm!(out; jmp ->template_taken_branch);
 }
 
+/// [`Generator::bpf_static_syscall`] for JIT templates.
+///
+/// The function is resolved as the template is instantiated.
+pub(in crate::codegen) fn jit_static_syscall<G: Generator + ?Sized>(out: &mut G) {
+    let support = i32::try_from(SupportingCode::get().jit_syscall).unwrap();
+    x64asm!(out
+        // As in `invoke_support`, except that `rax` is an argument, so the support is called
+        // through the pointer to it.
+        ; push RINSN
+        ; mov eax, DWORD 0
+        ;; out.template_reloc(TemplateRelocationKind::SyscallFunction, 0, 4, 0, ABSOLUTE_DWORD)
+        ; call QWORD [DWORD support]
+        ; pop RINSN
+    );
+}
+
+/// [`Generator::bpf_static_syscall`] for interpreter steps.
+///
+/// The function is looked up by the key in the instruction.
+pub(in crate::codegen) fn interpreter_static_syscall<G: Generator + ?Sized>(out: &mut G) {
+    invoke_support(out, SupportingCode::get().syscall);
+}
+
 /// [`Generator::bpf_taken_branch`] for interpreter steps.
 pub(in crate::codegen) fn interpreter_taken_branch<G: Generator + ?Sized>(
     out: &mut G,
@@ -699,6 +714,139 @@ pub(in crate::codegen) fn interpreter_taken_branch<G: Generator + ?Sized>(
 ) {
     adjust_meter_for_taken_branch(out, next_insn_in_temp);
     x64asm!(out; lea RINSN, [ RINSN + RTEMP*8 ]);
+}
+
+/// [`Generator::bpf_internal_call`] for interpreter steps.
+pub(in crate::codegen) fn interpreter_internal_call<G: Generator + ?Sized>(out: &mut G) {
+    invoke_support(out, SupportingCode::get().call_imm);
+}
+
+/// [`Generator::bpf_internal_call`] for JIT templates: the head of an inline internal call.
+///
+/// The JIT knows the target of the call when it instantiates the template, so the callee is
+/// called directly, saving the supporting code looking it up and the extra level of host calls.
+/// The code that [`jit_internal_call_return`] generates always follows the head (see
+/// `TemplateRelocationKind::CallTarget`), which is where the callee returns to. `outlined_call`
+/// is what that returned.
+///
+/// The head only handles the common case itself. Everything else is left to the supporting code,
+/// which the return path calls like the interpreter does, with the state (including `RTEMP`) as
+/// it was at the start of the instruction:
+///
+/// * the calls from the depths past `Frame::inline_call_limit`;
+/// * the calls of anything but an instruction of the program, which the JIT makes the jump below
+///   unconditional for (see `TemplateRelocationKind::CallGuard`).
+///
+/// The instruction meter is checked first either way.
+pub(in crate::codegen) fn jit_internal_call<G: Generator + ?Sized>(
+    out: &mut G,
+    outlined_call: usize,
+) {
+    let end = out.new_dynamic_label();
+    let outlined_call = isize::try_from(outlined_call).unwrap();
+    bpf_validate_meter(out);
+    x64asm!(out
+        // The stack pointer tells the depth of the calls, see `entry::CALL_STACK`.
+        ; cmp rsp, [BYTE frame_disp!(inline_call_limit) + rbp]
+        ; jbe BYTE =>(end) + outlined_call
+        ;; out.template_reloc(TemplateRelocationKind::CallGuard, 0, 2, 0, RELATIVE_BYTE)
+    );
+    x64asm!(out
+        // `EXIT` clobbers `RINSN`.
+        ; push RINSN
+        // For converting the meter back once the callee returns. Pushed twice for the call to take
+        // `entry::CALL_STACK` of stack, which also keeps the stack aligned for the callee.
+        ; push RTEMP
+        ; push RTEMP
+        // Meter adjustments mirror the logic of the taken branch instruction.
+        ; movsxd RTEMP, DWORD [RTEMP - 4]
+        ; lea RMETER, [RMETER + RTEMP * 8]
+        ; push R6
+        ; push R7
+        ; push R8
+        ; push R9
+        ;; enter_stack_frame(out)
+        // Must come last: the return path is appended right after it.
+        ; call ->call_target
+        ; =>end
+    );
+}
+
+/// Generate the code that follows the head of an inline internal call, see
+/// [`jit_internal_call`].
+///
+/// Returns the offset in it where the head continues to leave the call to the supporting code.
+pub(in crate::codegen) fn jit_internal_call_return<G: Generator + ?Sized>(out: &mut G) -> usize {
+    let start = out.offset();
+    let done = out.new_dynamic_label();
+    // The callee returns here, with the stack as it was right before the call.
+    debug_assert_bpf_call_stack_alignment(out);
+    x64asm!(out
+        ;; leave_stack_frame(out)
+        ; pop R9
+        ; pop R8
+        ; pop R7
+        ; pop R6
+        ; pop RTEMP
+        ; pop RTEMP
+        // `EXIT` left the remaining budget in `RMETER`, convert back to the instruction limit.
+        ; add RMETER, RTEMP
+        ; pop RINSN
+        ; jmp BYTE =>done
+    );
+    let outlined_call = out.offset().checked_sub(start).unwrap();
+    x64asm!(out
+        ;; invoke_support(out, SupportingCode::get().call_imm)
+        ; =>done
+    );
+    outlined_call
+}
+
+/// Save the frame pointer of the caller of an inline internal call and set up that of the callee.
+///
+/// This and [`leave_stack_frame`] are everything that an inline internal call does about the
+/// stack frames; the supporting code has its equivalent in `SupportingCode::internal_call`. The
+/// state of the fast stack accesses follows the frame pointer the same way in all of them, see
+/// `entry::recompute_stack_check`, whichever mode of `entry::FastStackAccess` the call moves the
+/// frame pointer into.
+///
+/// Pushes two slots (see `entry::CALL_STACK`) and clobbers `RTEMP`.
+fn enter_stack_frame<G: Generator + ?Sized>(out: &mut G) {
+    x64asm!(out
+        // Depending on sBPF version, `r10` can be managed by the runtime or by the guest code.
+        ; push R10
+        // The slot that `SupportingCode::internal_call` has for its scratch register. Nothing
+        // reads it.
+        ; push R10
+        ; add R10, [BYTE frame_disp!(stack_frame_bump) + rbp]
+        ;; entry::recompute_stack_check!(out, RTEMP)
+    );
+}
+
+/// Undo [`enter_stack_frame`] once the callee has returned. Clobbers `RTEMP`.
+fn leave_stack_frame<G: Generator + ?Sized>(out: &mut G) {
+    x64asm!(out
+        ; pop RTEMP
+        ; pop R10
+        ;; entry::recompute_stack_check!(out, RTEMP)
+    );
+}
+
+/// Trap if the stack is not aligned for an internal call of BPF code.
+fn debug_assert_bpf_call_stack_alignment<G: Generator + ?Sized>(out: &mut G) {
+    if !crate::codegen::debug::options().stack_checks {
+        return;
+    }
+    let (aligned, misaligned) = (out.new_dynamic_label(), out.new_dynamic_label());
+    x64asm!(out
+        ; test esp, 7
+        ; jnz BYTE =>misaligned
+        ; bt esp, 3
+        ; jc BYTE =>aligned
+        ; =>misaligned
+        ; int3
+        ; =>aligned
+    );
 }
 
 /// Move the limit in `RMETER` by the offset of the branch being taken.
@@ -747,81 +895,199 @@ pub(in crate::codegen) fn interpreter_dispatch(out: &mut InterpreterGenerator) {
     );
 }
 
-/// Load `size` bytes at `r10` plus offset into `dst`.
-///
-/// Calls the `fallback` support function to handle the access when `FastStackAccess` is not
-/// applicable.
-pub(super) fn stack_load<G: Generator + ?Sized>(
-    out: &mut G,
-    size: AccessSize,
-    dst: Reg,
-    fallback: u32,
-) {
-    assert!(dst != Reg::FRAME_PTR);
-    let [slow, done] = std::array::from_fn(|_| out.new_dynamic_label());
-    load_next_insn_addr(out);
-    x64asm!(out
-        ; movsx Rq(dst), WORD [RTEMP - 6]
-        ; add Rq(dst), [BYTE frame_disp!(stack_check) + rbp]
-        ; js BYTE =>slow
-        ; mov RTEMP, [BYTE frame_disp!(stack_base) + rbp]
-    );
-    match size {
-        AccessSize::B => x64asm!(out; movzx Rd(dst), BYTE [RTEMP + Rq(dst)]),
-        AccessSize::H => x64asm!(out; movzx Rd(dst), WORD [RTEMP + Rq(dst)]),
-        AccessSize::W => x64asm!(out; mov Rd(dst), DWORD [RTEMP + Rq(dst)]),
-        AccessSize::DW => x64asm!(out; mov Rq(dst), QWORD [RTEMP + Rq(dst)]),
-    }
-    x64asm!(out
-        ; jmp BYTE =>done
-        ; =>slow
-        ;; invoke_support(out, fallback)
-        ; =>done
-    );
+/// What a load or a store does at the address it has computed.
+#[derive(Clone, Copy)]
+enum Access {
+    /// Load into the register, zero extended.
+    Load(Reg),
+    /// Store the register.
+    StoreReg(Reg),
+    /// Store the immediate, sign extended.
+    StoreImm,
 }
 
-/// Store `size` bytes of `src` (or of the immediate) at `r10` plus offset.
-///
-/// Calls the `fallback` support function to handle the access when `FastStackAccess` is not
-/// applicable.
-pub(super) fn stack_store<G: Generator + ?Sized>(
+/// Where [`host_access`] finds the host memory to access.
+#[derive(Clone, Copy)]
+enum HostAddress {
+    /// At `RTEMP`.
+    Temp,
+    /// At `RTEMP` plus `r10`.
+    TempPlusFramePtr,
+    /// At `RTEMP` plus `r10` plus the `MemOffset` of the instruction. Templates only.
+    TempPlusFramePtrPlusOffset,
+}
+
+/// Do the `size` bytes `access` at `address`, which is known to be valid for it. Clobbers
+/// nothing but the register loaded into.
+fn host_access<G: Generator + ?Sized>(
     out: &mut G,
     size: AccessSize,
-    src: Option<Reg>,
-    fallback: u32,
+    access: Access,
+    address: HostAddress,
 ) {
-    let [slow, done] = std::array::from_fn(|_| out.new_dynamic_label());
-    load_next_insn_addr(out);
-    x64asm!(out
-        // Every other register holds something, so `RINSN` makes room for the address.
-        ; push RINSN
-        ; movsx RINSN, WORD [RTEMP - 6]
-        ; add RINSN, [BYTE frame_disp!(stack_check) + rbp]
-        ; js BYTE =>slow
-        ; add RINSN, [BYTE frame_disp!(stack_base) + rbp]
-    );
-    let value = match (src, size) {
-        (Some(src), _) => u8::from(src),
-        (None, AccessSize::DW) => {
-            x64asm!(out; movsxd RTEMP, DWORD [RTEMP - 4]);
-            RTEMP
+    use {AccessSize::*, HostAddress::*};
+    let value = match access {
+        Access::Load(dst) => {
+            match (size, address) {
+                (B, Temp) => x64asm!(out; movzx Rd(dst), BYTE [RTEMP]),
+                (H, Temp) => x64asm!(out; movzx Rd(dst), WORD [RTEMP]),
+                (W, Temp) => x64asm!(out; mov Rd(dst), DWORD [RTEMP]),
+                (DW, Temp) => x64asm!(out; mov Rq(dst), QWORD [RTEMP]),
+                (B, TempPlusFramePtr) => x64asm!(out; movzx Rd(dst), BYTE [RTEMP + R10]),
+                (H, TempPlusFramePtr) => x64asm!(out; movzx Rd(dst), WORD [RTEMP + R10]),
+                (W, TempPlusFramePtr) => x64asm!(out; mov Rd(dst), DWORD [RTEMP + R10]),
+                (DW, TempPlusFramePtr) => x64asm!(out; mov Rq(dst), QWORD [RTEMP + R10]),
+                (B, TempPlusFramePtrPlusOffset) => {
+                    x64asm!(out; movzx Rd(dst), BYTE [DWORD 0i32 + RTEMP + R10])
+                }
+                (H, TempPlusFramePtrPlusOffset) => {
+                    x64asm!(out; movzx Rd(dst), WORD [DWORD 0i32 + RTEMP + R10])
+                }
+                (W, TempPlusFramePtrPlusOffset) => {
+                    x64asm!(out; mov Rd(dst), DWORD [DWORD 0i32 + RTEMP + R10])
+                }
+                (DW, TempPlusFramePtrPlusOffset) => {
+                    x64asm!(out; mov Rq(dst), QWORD [DWORD 0i32 + RTEMP + R10])
+                }
+            }
+            mem_offset_reloc(out, address);
+            return;
         }
-        (None, _) => {
-            x64asm!(out; mov WTEMP, DWORD [RTEMP - 4]);
-            RTEMP
+        Access::StoreReg(src) => u8::from(src),
+        Access::StoreImm => {
+            x64asm!(out
+                // Every other register holds something, so `RINSN` makes room for the value.
+                ; push RINSN
+                ; movsxd RINSN, DWORD REL32_IMM
+            );
+            RINSN
         }
     };
-    match size {
-        AccessSize::B => x64asm!(out; mov BYTE [RINSN], Rb(value)),
-        AccessSize::H => x64asm!(out; mov WORD [RINSN], Rw(value)),
-        AccessSize::W => x64asm!(out; mov DWORD [RINSN], Rd(value)),
-        AccessSize::DW => x64asm!(out; mov QWORD [RINSN], Rq(value)),
+    match (size, address) {
+        (B, Temp) => x64asm!(out; mov BYTE [RTEMP], Rb(value)),
+        (H, Temp) => x64asm!(out; mov WORD [RTEMP], Rw(value)),
+        (W, Temp) => x64asm!(out; mov DWORD [RTEMP], Rd(value)),
+        (DW, Temp) => x64asm!(out; mov QWORD [RTEMP], Rq(value)),
+        (B, TempPlusFramePtr) => x64asm!(out; mov BYTE [RTEMP + R10], Rb(value)),
+        (H, TempPlusFramePtr) => x64asm!(out; mov WORD [RTEMP + R10], Rw(value)),
+        (W, TempPlusFramePtr) => x64asm!(out; mov DWORD [RTEMP + R10], Rd(value)),
+        (DW, TempPlusFramePtr) => x64asm!(out; mov QWORD [RTEMP + R10], Rq(value)),
+        (B, TempPlusFramePtrPlusOffset) => {
+            x64asm!(out; mov BYTE [DWORD 0i32 + RTEMP + R10], Rb(value))
+        }
+        (H, TempPlusFramePtrPlusOffset) => {
+            x64asm!(out; mov WORD [DWORD 0i32 + RTEMP + R10], Rw(value))
+        }
+        (W, TempPlusFramePtrPlusOffset) => {
+            x64asm!(out; mov DWORD [DWORD 0i32 + RTEMP + R10], Rd(value))
+        }
+        (DW, TempPlusFramePtrPlusOffset) => {
+            x64asm!(out; mov QWORD [DWORD 0i32 + RTEMP + R10], Rq(value))
+        }
+    }
+    mem_offset_reloc(out, address);
+    if matches!(access, Access::StoreImm) {
+        x64asm!(out; pop RINSN);
+    }
+}
+
+/// Have the 32-bit displacement that `host_access` has just emitted for `address` (if any)
+/// patched with the `MemOffset` of the instruction.
+fn mem_offset_reloc<G: Generator + ?Sized>(out: &mut G, address: HostAddress) {
+    if matches!(address, HostAddress::TempPlusFramePtrPlusOffset) {
+        assert!(out.is_template());
+        out.template_reloc(TemplateRelocationKind::MemOffset, 0, 4, 0, ABSOLUTE_DWORD);
+    }
+}
+
+/// Do the `size` bytes `access` at `r10` plus offset.
+///
+/// Calls the `fallback` support function to handle the access when `FastStackAccess` is not
+/// applicable, with the registers as the instruction found them.
+fn stack_access<G: Generator + ?Sized>(
+    out: &mut G,
+    size: AccessSize,
+    access: Access,
+    fallback: u32,
+) {
+    let [hit, done] = std::array::from_fn(|_| out.new_dynamic_label());
+    let address = if out.is_template() {
+        x64asm!(out
+            // With the `MemOffset` plus one for the immediate, this is the sign of
+            // `stack_check - off - 1`, which is the opposite of the sign of `off - stack_check`,
+            // see `FastStackAccess`.
+            ; cmp QWORD [BYTE frame_disp!(stack_check) + rbp], DWORD 0i32
+            ;; out.template_reloc(TemplateRelocationKind::MemOffset, 1, 4, 0, ABSOLUTE_DWORD)
+            ; js BYTE =>hit
+        );
+        HostAddress::TempPlusFramePtrPlusOffset
+    } else {
+        x64asm!(out
+            ; movsx RTEMP, WORD REL32_OFF
+            // The sign of `off - stack_check`, see `FastStackAccess`.
+            ; cmp RTEMP, [BYTE frame_disp!(stack_check) + rbp]
+            ; jns BYTE =>hit
+        );
+        HostAddress::TempPlusFramePtr
+    };
+    x64asm!(out
+        ;; load_next_insn_addr(out)
+        ;; invoke_support(out, fallback)
+        ; jmp BYTE =>done
+        ; =>hit
+    );
+    if out.is_template() {
+        x64asm!(out; mov RTEMP, [BYTE frame_disp!(stack_host_delta) + rbp]);
+    } else {
+        x64asm!(out; add RTEMP, [BYTE frame_disp!(stack_host_delta) + rbp]);
+    }
+    host_access(out, size, access, address);
+    x64asm!(out; =>done);
+}
+
+/// Do the `size` bytes `access` at the address in `base` plus offset.
+///
+/// The access is done inline if it is within the stack region or the heap region as the
+/// [`Frame`](super::entry::Frame) describes them. That is a subset of what the `fallback` support
+/// function does without invoking the access violation handler, so all the other accesses,
+/// including all those that fail, are left to it, with the registers as the instruction found
+/// them.
+fn inline_access<G: Generator + ?Sized>(
+    out: &mut G,
+    size: AccessSize,
+    base: Reg,
+    access: Access,
+    fallback: u32,
+) {
+    let [stack_hit, heap_hit, done] = std::array::from_fn(|_| out.new_dynamic_label());
+    if out.is_template() {
+        x64asm!(out
+            ; lea RTEMP, [DWORD 0i32 + Rq(base)]
+            ;; out.template_reloc(TemplateRelocationKind::MemOffset, 0, 4, 0, ABSOLUTE_DWORD)
+        );
+    } else {
+        x64asm!(out
+            ; movsx RTEMP, WORD REL32_OFF
+            ; add RTEMP, Rq(base)
+        );
     }
     x64asm!(out
-        ; pop RINSN
+        // Guest addresses wrap around, and so do the offsets into the regions: an address below
+        // the start of a region is an offset above every limit.
+        ; sub RTEMP, [BYTE frame_disp!(stack_start) + rbp]
+        ; cmp RTEMP, [BYTE frame_disp!(stack_limit) + rbp]
+        ; jb BYTE =>stack_hit
+        ; sub RTEMP, [BYTE frame_disp!(heap_delta) + rbp]
+        ; cmp RTEMP, [BYTE frame_disp!(heap_limit) + rbp]
+        ; jb BYTE =>heap_hit
+        ;; load_next_insn_addr(out)
+        ;; invoke_support(out, fallback)
         ; jmp BYTE =>done
-        ; =>slow
-        ;; invoke_pushed_support(out, fallback)
+        ; =>heap_hit
+        ; add RTEMP, [BYTE frame_disp!(heap_host_delta) + rbp]
+        ; =>stack_hit
+        ; add RTEMP, [BYTE frame_disp!(stack_host) + rbp]
+        ;; host_access(out, size, access, HostAddress::Temp)
         ; =>done
     );
 }

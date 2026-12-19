@@ -14,6 +14,7 @@
 mod debug;
 mod generate;
 mod host;
+mod syscall_table;
 mod templates;
 mod x64;
 
@@ -21,6 +22,7 @@ use x64 as arch;
 
 pub use arch::host_supported;
 pub use generate::jit_templates;
+pub(crate) use syscall_table::SyscallTable;
 pub use templates::JitTemplates;
 
 use crate::ebpf;

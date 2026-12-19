@@ -7,6 +7,7 @@ use crate::codegen::arch::{
 use crate::codegen::templates::{AuxTemplate, JitTemplates, TemplateBuilder};
 use crate::program::SBPFVersion;
 use dynasmrt::DynamicLabel;
+use std::convert::TryFrom;
 use std::sync::LazyLock;
 
 struct JITGenerator<'a> {
@@ -20,6 +21,12 @@ struct JITGenerator<'a> {
     /// Template can have further relocations after finalization, however those relocations may
     /// only be specific to the eBPF instruction being instantiated.
     relocs: LabelRelocs<arch::Relocation>,
+    /// The length of [`AuxTemplate::InternalCallReturn`], and what
+    /// [`arch::jit_internal_call_return`] returned for it.
+    call_return: (usize, usize),
+    /// How much machine code the relocations of the template append to it, see
+    /// [`TemplateLayout::bytes`](crate::codegen::templates::TemplateLayout::bytes).
+    appended: usize,
 }
 
 impl<'a> JITGenerator<'a> {
@@ -27,12 +34,15 @@ impl<'a> JITGenerator<'a> {
         version: SBPFVersion,
         template: TemplateBuilder<'a, MAX_JIT_TEMPLATE_SIZE>,
         opcode: Option<TemplateOpcode>,
+        call_return: (usize, usize),
     ) -> Self {
         Self {
             version,
             template,
             opcode,
             relocs: LabelRelocs::new(),
+            call_return,
+            appended: 0,
         }
     }
 
@@ -41,19 +51,22 @@ impl<'a> JITGenerator<'a> {
         version: SBPFVersion,
         templates: &'a mut JitTemplates<MAX_JIT_TEMPLATE_SIZE>,
         opcode: TemplateOpcode,
+        call_return: (usize, usize),
     ) -> Self {
         let template = templates.insn_builder(opcode);
         template.layout.extra_bpf_insns = ((crate::ebpf::opcode_size(opcode.op(), version) / 8)
             as u8)
             .checked_sub(1)
             .unwrap();
-        Self::new(version, template, Some(opcode))
+        Self::new(version, template, Some(opcode), call_return)
     }
 
     /// Resolve all the relocations that can be resolved without knowing the specific eBPF
     /// instruction.
     fn finalize(mut self) {
         self.relocs.resolve(self.template.code_mut(), 0);
+        let layout = &mut self.template.layout;
+        layout.bytes = u8::try_from(layout.len().checked_add(self.appended).unwrap()).unwrap();
     }
 }
 
@@ -125,8 +138,22 @@ impl Generator for JITGenerator<'_> {
         arch::jit_taken_branch(self, next_insn_in_temp);
     }
 
+    fn bpf_static_syscall(&mut self) {
+        arch::jit_static_syscall(self);
+    }
+
+    fn bpf_internal_call(&mut self) {
+        let (call_return_len, outlined_call) = self.call_return;
+        arch::jit_internal_call(self, outlined_call);
+        self.appended = call_return_len;
+    }
+
     fn meter_checked(&mut self) {
         self.template.layout.checks_meter = true;
+    }
+
+    fn is_template(&self) -> bool {
+        true
     }
 }
 
@@ -147,17 +174,29 @@ pub fn jit_templates(version: SBPFVersion) -> &'static JitTemplates<MAX_JIT_TEMP
 
 fn generate_jit_templates(version: SBPFVersion) -> JitTemplates<MAX_JIT_TEMPLATE_SIZE> {
     let mut templates = JitTemplates::empty();
+    // The inline internal calls jump into the code of their return path, so it comes first.
+    let builder = templates.aux_builder(AuxTemplate::InternalCallReturn);
+    let mut generator = JITGenerator::new(version, builder, None, (0, 0));
+    let outlined_call = arch::jit_internal_call_return(&mut generator);
+    generator.finalize();
+    let layout = templates.aux_layout(AuxTemplate::InternalCallReturn);
+    assert_eq!(layout.num_relocations, 0, "the code is appended as it is");
+    let call_return = (layout.len(), outlined_call);
     for opcode in TemplateOpcode::all() {
-        let mut generator = JITGenerator::for_insn(version, &mut templates, opcode);
+        let mut generator = JITGenerator::for_insn(version, &mut templates, opcode, call_return);
         arch::bpf_insn(&mut generator);
         generator.finalize();
     }
     for template in AuxTemplate::ALL {
-        let mut generator = JITGenerator::new(version, templates.aux_builder(template), None);
+        if matches!(template, AuxTemplate::InternalCallReturn) {
+            continue;
+        }
+        let builder = templates.aux_builder(template);
+        let mut generator = JITGenerator::new(version, builder, None, call_return);
         arch::aux_template(&mut generator, template);
         generator.finalize();
     }
-    let mut generator = JITGenerator::new(version, templates.island_builder(), None);
+    let mut generator = JITGenerator::new(version, templates.island_builder(), None, call_return);
     let island_entries = arch::island(&mut generator);
     generator.finalize();
     templates.island_entries = island_entries;
@@ -179,5 +218,28 @@ mod tests {
                 .iter()
                 .any(|layout| usize::from(layout.num_relocations) == arch::MAX_RELOCATIONS));
         }
+    }
+
+    /// Likewise for `MAX_JIT_TEMPLATE_SIZE`, which every template is copied up to: the longest
+    /// template of any version must not leave more than the last 8 bytes of it unused.
+    ///
+    /// What counts is the code of the template itself. For the head of an inline internal call
+    /// that ends with the call, see `TemplateLayout::bytes`.
+    #[test]
+    fn templates_fit_max_size() {
+        let mut longest = 0;
+        for &version in SBPFVersion::ALL {
+            let templates = jit_templates(version);
+            for (layout, relocations) in templates.layouts.iter().zip(templates.relocations.iter())
+            {
+                let head_len = relocations[..usize::from(layout.num_relocations)]
+                    .iter()
+                    .find_map(|relocation| relocation.call_head_len());
+                let len = head_len.unwrap_or(layout.len());
+                assert!(len <= MAX_JIT_TEMPLATE_SIZE);
+                longest = longest.max(len);
+            }
+        }
+        assert!(longest + 8 > MAX_JIT_TEMPLATE_SIZE, "{}", longest);
     }
 }

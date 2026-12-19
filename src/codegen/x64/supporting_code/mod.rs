@@ -10,6 +10,7 @@ use crate::codegen::{
     SIG_DIVIDE_OVERFLOW, SIG_INVALID_INSN, SIG_PROGRAM_RESULT,
 };
 use crate::memory_management::{Mapping, ReadExecute};
+use crate::memory_region::MemoryMapping;
 use dynasmrt::x64::X64Relocation;
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, VecAssembler};
 use std::sync::LazyLock;
@@ -24,8 +25,11 @@ pub(in crate::codegen) struct SupportingCode {
     /// `CALL_REG` of the versions that have the register of the target in the instruction (SBPFv2
     /// and v3 onwards). One helper for each register containing the callee.
     pub(super) callx: [u32; Reg::COUNT],
-    /// Syscall trampoline.
+    /// Syscall, looking up the function by the key in the instruction.
     pub(super) syscall: u32,
+    /// Where the address is of the support for a syscall that the JIT compiler has resolved, which
+    /// expects what `SyscallTable::function_offset` returns for the key in `eax`.
+    pub(super) jit_syscall: u32,
     /// Append registers and the pc at `RTEMP` to `vm.register_trace`.
     #[cfg(feature = "tracer")]
     pub(super) trace: u32,
@@ -69,11 +73,12 @@ impl SupportingCode {
         let v0v1v2_call_imm = Self::v0v1v2_call_imm(&mut out, base);
         let (v0v1_callx, callx) = Self::callx(&mut out, base);
         let memory = MemoryHelpers::generate(&mut out, base);
-        let syscall = Self::syscall(&mut out, base);
+        let (syscall, jit_syscall) = Self::syscall(&mut out, base);
         #[cfg(feature = "tracer")]
         let trace = Self::trace(&mut out, base);
         let entry_point = entry::entry_point(&mut out, base);
         let divide = DivideHelpers::generate(&mut out, base);
+        Self::refresh_memory(&mut out);
         let code = out
             .finalize()
             .expect("failed to resolve the supporting code");
@@ -87,6 +92,7 @@ impl SupportingCode {
             v0v1v2_call_imm,
             v0v1_callx,
             syscall,
+            jit_syscall,
             #[cfg(feature = "tracer")]
             trace,
             memory,
@@ -112,6 +118,46 @@ impl SupportingCode {
         x64asm!(out
             ; ->sig_meter_exceeded:
             ;; terminate(out, SIG_EXCEEDED_MAX_INSTRUCTIONS)
+        );
+    }
+}
+
+impl SupportingCode {
+    /// Where the supporting functions call right after a host function that may have changed
+    /// the memory mapping has returned (the syscalls and the access violation handler), so that
+    /// [`entry::Frame`] never describes anything but the current state of the mapping while the
+    /// guest code runs.
+    ///
+    /// Expects the stack to be aligned for a call at the call site, and `r10` to be the frame
+    /// pointer of the current call depth. Preserves `rax` and `rdx` (the result of the host
+    /// function) and what a `sysv64` function preserves. Clobbers `RTEMP`.
+    fn refresh_memory(out: &mut Asm) {
+        let stale = out.new_dynamic_label();
+        let generation = i32::try_from(MemoryMapping::GENERATION_OFFSET).unwrap();
+        let frame_size = i32::try_from(std::mem::size_of::<entry::Frame>()).unwrap();
+        x64asm!(out
+            ; .align 16
+            ; ->refresh_memory:
+            ; mov RTEMP, [DWORD frame_disp!(DWORD memory) + rbp]
+            ; mov RTEMP, [RTEMP + generation]
+            ; cmp RTEMP, [DWORD frame_disp!(DWORD memory_generation) + rbp]
+            ; jne =>stale
+            ; ret
+
+            ; =>stale
+            ; push rax
+            ; push rdx
+            // Realign the stack: the return address and the two pushes.
+            ; sub rsp, 8
+            ; lea rdi, [rbp + frame_size.wrapping_neg()]
+            ; mov rsi, R10
+            ; mov rax, QWORD entry::refresh_memory_cache as *const u8 as i64
+            ;; debug_assert_sysv64_call_stack_alignment(out)
+            ; call rax
+            ; add rsp, 8
+            ; pop rdx
+            ; pop rax
+            ; ret
         );
     }
 }
@@ -148,7 +194,7 @@ impl SupportingCode {
         }
         let pc_slot = i32::try_from(host::PC_SLOT).unwrap();
         x64asm!(out
-            ; sub RTEMP, [BYTE frame_disp!(text_section) + rbp]
+            ; sub RTEMP, [DWORD frame_disp!(DWORD text_section) + rbp]
             ; shr RTEMP, 3
             ; dec RTEMP
             ; mov [rax + pc_slot], RTEMP
@@ -178,10 +224,6 @@ const SYSV64_CLOBBERED: u16 = reg_mask(&[RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R
 
 /// The BPF registers among them.
 const BPF_SYSV64_CLOBBERED: u16 = SYSV64_CLOBBERED & reg_mask(&GPREG_MAP);
-
-/// Where `spill_for_sysv64_call` pushes `RTEMP` and `RMETER`, relative to `rsp` after it.
-const SPILL_PUSHED_RTEMP: i8 = 8;
-const SPILL_PUSHED_RMETER: i8 = 0;
 
 /// Offset of the slot for `reg` in [`EbpfVm::registers`].
 fn register_slot(reg: Reg) -> i32 {
@@ -345,6 +387,12 @@ mod tests {
         code.windows(mov.len()).any(|window| window == mov)
     }
 
+    fn contains_call_through(code: &[u8], pointer: u32) -> bool {
+        // `call [disp32]`, see `jit_static_syscall`.
+        let call = [&[0xff, 0x14, 0x25][..], &pointer.to_le_bytes()].concat();
+        code.windows(call.len()).any(|window| window == call)
+    }
+
     fn template_opcode(op: u8, dst: u8, src: u8) -> TemplateOpcode {
         TemplateOpcode(op as u16 | (dst as u16) << 8 | (src as u16) << 12)
     }
@@ -373,6 +421,7 @@ mod tests {
             (SBPFVersion::V3, supports.syscall),
             (SBPFVersion::V4, supports.syscall),
         ] {
+            let static_syscalls = version.static_syscalls();
             let divide = divide(version);
             let templates = jit_templates(version);
             let template = |opcode: TemplateOpcode| {
@@ -380,7 +429,15 @@ mod tests {
                 &templates.code[opcode.index()][..len]
             };
             assert!(contains_address(template(divide), divide_helper));
-            assert!(contains_address(template(call_imm), call_imm_helper));
+            // The JIT compiler resolves the static syscalls itself.
+            assert_eq!(
+                contains_address(template(call_imm), call_imm_helper),
+                !static_syscalls
+            );
+            assert_eq!(
+                contains_call_through(template(call_imm), supports.jit_syscall),
+                static_syscalls
+            );
 
             // SAFETY: `interpreter_step` points at the start of a step in the interpreter, which
             // is initialized, never mutated and never freed.
@@ -392,6 +449,7 @@ mod tests {
             };
             assert!(contains_address(step(divide), divide_helper));
             assert!(contains_address(step(call_imm), call_imm_helper));
+            assert!(!contains_call_through(step(call_imm), supports.jit_syscall));
         }
     }
 }

@@ -4,10 +4,10 @@ use super::arch::host_abi;
 use super::generate::Reg;
 use crate::aligned_memory::Pod;
 use crate::ebpf;
-use crate::error::{EbpfError, ProgramResult};
+use crate::error::ProgramResult;
 use crate::memory_region::MemoryMapping;
-use crate::program::{BuiltinFunction, FunctionRegistry, SBPFVersion};
-use crate::vm::{ContextObject, EbpfVm};
+use crate::program::{BuiltinFunction, FunctionRegistry};
+use crate::vm::{ContextObject, EbpfVm, EncryptedHostAddressToEbpfVm};
 
 /// Returned by the host functions, in two registers.
 #[repr(C)]
@@ -19,10 +19,8 @@ pub(super) struct HostCallResult {
 #[repr(u8)]
 pub(super) enum HostCallStatus {
     Ok = 0,
-    /// Error has been stored in `vm.program_result`.
+    /// Error (if any) has been stored in `vm.program_result`.
     Failed = 1,
-    /// SBPFv0~v2 `CALL_IMM` is an internal call to the pc in `value`, see `dispatch_call`.
-    CallInternal = 2,
 }
 
 impl HostCallResult {
@@ -54,79 +52,46 @@ impl HostCallResult {
     }
 }
 
-/// The address of the function to call for `CALL_IMM`, given the version.
-pub(super) fn call_dispatcher<C: ContextObject>(version: SBPFVersion) -> *const u8 {
-    if version.static_syscalls() {
-        dispatch_syscall::<C> as *const u8
-    } else {
-        dispatch_call::<C> as *const u8
-    }
-}
-
 host_abi! {
-    /// sBPFv0~v2 `CALL_IMM`.
-    fn dispatch_call<C: ContextObject>(
-        vm: &mut EbpfVm<C>,
-        key: u32,
-        remaining: u64,
+    /// The pc of the internal function that a sBPFv0~v2 `CALL_IMM` with `key` calls, for keys
+    /// that are not a syscall.
+    ///
+    /// Fails if there is no such function. No error is stored.
+    pub(super) fn resolve_internal_call(
         internal_functions: &FunctionRegistry<usize>,
+        key: u32,
     ) -> HostCallResult {
-        match vm.loader.get_function_registry().lookup_by_key(key) {
-            Some((_, (function, _))) => invoke_syscall(vm, function, remaining),
-            None => match internal_functions.lookup_by_key(key) {
-                Some((_, target_pc)) => HostCallResult {
-                    value: target_pc as u64,
-                    status: HostCallStatus::CallInternal,
-                },
-                None => unsupported_syscall(vm, remaining),
-            },
+        match internal_functions.lookup_by_key(key) {
+            Some((_, target_pc)) => HostCallResult::ok(target_pc as u64),
+            None => HostCallResult::failed(),
         }
     }
 }
+
+/// Whether the generated code calls a [`BuiltinFunction`] directly, as if it were declared with
+/// [`host_abi`], rather than through [`invoke_builtin`].
+///
+/// The Rust ABI comes with no guarantees, but for a function with six integer arguments it is the
+/// C ABI of the target in practice, which the other JIT compiler has always relied on (see
+/// `JitCompiler::emit_external_call`). That is the ABI of the host functions everywhere but on
+/// Windows.
+pub(super) const DIRECT_BUILTIN_CALLS: bool = cfg!(not(target_os = "windows"));
 
 host_abi! {
-    fn dispatch_syscall<C: ContextObject>(
-        vm: &mut EbpfVm<C>,
-        key: u32,
-        remaining: u64,
-    ) -> HostCallResult {
-        // TODO: avoid the hashmap lookup on every syscall. Programs only ever run against a
-        // handful of syscall sets, which could get dedicated interpreter/JIT variants with the
-        // functions resolved ahead of time.
-        match vm.loader.get_function_registry().lookup_by_key(key) {
-            Some((_, (function, _))) => invoke_syscall(vm, function, remaining),
-            None => unsupported_syscall(vm, remaining),
-        }
-    }
-}
-
-fn unsupported_syscall<C: ContextObject>(vm: &mut EbpfVm<C>, remaining: u64) -> HostCallResult {
-    vm.program_result = ProgramResult::Err(EbpfError::UnsupportedInstruction);
-    HostCallResult {
-        value: remaining,
-        status: HostCallStatus::Failed,
-    }
-}
-
-fn invoke_syscall<C: ContextObject>(
-    vm: &mut EbpfVm<C>,
-    function: BuiltinFunction<C>,
-    remaining: u64,
-) -> HostCallResult {
-    // `invoke_function` consumes `due_insn_count` from the budget and updates
-    // `previous_instruction_meter` with the remainder.
-    vm.due_insn_count = vm.previous_instruction_meter.saturating_sub(remaining);
-    vm.invoke_function(function);
-    let status = match vm.program_result {
-        ProgramResult::Ok(result) => {
-            vm.registers[0] = result;
-            HostCallStatus::Ok
-        }
-        ProgramResult::Err(_) => HostCallStatus::Failed,
-    };
-    HostCallResult {
-        value: vm.previous_instruction_meter,
-        status,
+    /// Call the built-in `function` of a syscall, for when the generated code cannot (see
+    /// [`DIRECT_BUILTIN_CALLS`]).
+    // The function pointer is only passed through.
+    #[allow(improper_ctypes_definitions)]
+    pub(super) fn invoke_builtin<C: ContextObject>(
+        vm: EncryptedHostAddressToEbpfVm<C>,
+        arg1: u64,
+        arg2: u64,
+        arg3: u64,
+        arg4: u64,
+        arg5: u64,
+        function: BuiltinFunction<C>,
+    ) {
+        function(vm, arg1, arg2, arg3, arg4, arg5)
     }
 }
 
@@ -141,6 +106,20 @@ host_abi! {
 
 /// For addressing `EbpfVm` fields regardless of the context object.
 pub(super) type Vm = EbpfVm<'static, crate::static_analysis::DummyContextObject>;
+
+/// Offset of [`EbpfVm::previous_instruction_meter`].
+pub(super) const PREVIOUS_INSTRUCTION_METER: usize =
+    std::mem::offset_of!(Vm, previous_instruction_meter);
+
+/// Offset of [`EbpfVm::due_insn_count`].
+pub(super) const DUE_INSN_COUNT: usize = std::mem::offset_of!(Vm, due_insn_count);
+
+/// Offset of the discriminant of [`EbpfVm::program_result`], which is 0 for `Ok` (see
+/// [`crate::error::StableResult`] for the layout).
+pub(super) const PROGRAM_RESULT: usize = std::mem::offset_of!(Vm, program_result);
+
+/// Offset of the value of [`EbpfVm::program_result`] when it is `Ok`.
+pub(super) const PROGRAM_RESULT_OK_VALUE: usize = PROGRAM_RESULT.wrapping_add(8);
 
 /// Offset of the slot for `reg` in [`EbpfVm::registers`].
 pub(super) const fn register_slot(reg: Reg) -> usize {
@@ -197,13 +176,19 @@ impl AccessSize {
             .wrapping_add((self as usize).wrapping_mul(8))
     }
 
-    /// The first attempt of a load of this size.
-    pub(super) fn load_first_attempt(
+    /// Number of bytes accessed.
+    pub(super) fn len(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// The first attempt of a load of this size, for an address which is not in the translation
+    /// cache of the mapping (see [`MemoryMapping::CACHE_SETS_OFFSET`]).
+    pub(super) fn load_first_attempt_uncached(
         self,
     ) -> host_abi!(fn(&mut MemoryMapping, u64) -> HostCallResult) {
         host_abi! {
             fn load<T: Pod + Into<u64>>(memory: &mut MemoryMapping, vm_addr: u64) -> HostCallResult {
-                match memory.load_first_attempt::<T>(vm_addr) {
+                match memory.load_first_attempt_uncached::<T>(vm_addr) {
                     Some(value) => HostCallResult::ok(value),
                     None => HostCallResult::failed(),
                 }
@@ -217,11 +202,14 @@ impl AccessSize {
         }
     }
 
-    /// The first attempt of a store of this size.
-    pub(super) fn store_first_attempt(self) -> host_abi!(fn(&mut MemoryMapping, u64, u64) -> bool) {
+    /// The first attempt of a store of this size, for an address which is not in the translation
+    /// cache of the mapping (see [`MemoryMapping::CACHE_SETS_OFFSET`]).
+    pub(super) fn store_first_attempt_uncached(
+        self,
+    ) -> host_abi!(fn(&mut MemoryMapping, u64, u64) -> bool) {
         host_abi! {
             fn store<T: Pod>(memory: &mut MemoryMapping, vm_addr: u64, value: u64) -> bool {
-                memory.store_first_attempt::<T>(T::truncated_from(value), vm_addr)
+                memory.store_first_attempt_uncached::<T>(T::truncated_from(value), vm_addr)
             }
         }
         match self {
@@ -236,7 +224,7 @@ impl AccessSize {
 type DummyContextObject = crate::static_analysis::DummyContextObject;
 
 /// The second attempts of the loads and stores, for when the first one (see
-/// [`AccessSize::load_first_attempt`]) fails, as the access violation handler depends on the
+/// [`AccessSize::load_first_attempt_uncached`]) fails, as the access violation handler depends on the
 /// [`ContextObject`].
 #[repr(C)]
 pub(super) struct MemoryFunctions<C: ContextObject> {
@@ -301,7 +289,7 @@ impl MeterSlots {
 }
 
 host_abi! {
-    /// The load for when [`AccessSize::load_first_attempt`] failed.
+    /// The load for when the first attempt (see [`AccessSize::load_first_attempt_uncached`]) failed.
     fn load_slow<T: Pod + Into<u64>, C: ContextObject>(
         vm: &mut EbpfVm<C>,
         vm_addr: u64,
@@ -320,7 +308,8 @@ host_abi! {
 }
 
 host_abi! {
-    /// The store for when [`AccessSize::store_first_attempt`] failed.
+    /// The store for when the first attempt (see [`AccessSize::store_first_attempt_uncached`])
+    /// failed.
     ///
     /// Returns just the status, as there is no result.
     fn store_slow<T: Pod, C: ContextObject>(
