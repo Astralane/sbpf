@@ -16,7 +16,7 @@ This directory contains the complete empirical evaluation, raw AMD Zen 5 hardwar
   - iTLB misses: **−69.3%** (`1.885 -> 0.578 / kCU`) | dTLB misses: **−65.7%** (`2.624 -> 0.901 / kCU`)
 - **Live Mainnet Tip Steady-State (post-warmup `queued=0`):** Pure steady-state wall-clock delta `1.60×` Whole-Chain / `1.68×` Promoted T1+ / `1.73×` Peregrine T2+ / **`1.82×` Pure T2 Hits** (`812.4 ns/kCU`); live 0%-mux PMU `1.72×–1.76×` Pure T2 Hits
 - **5-Way Matched Mainnet Ladder (58 programs, 96.4% steady-state CU):** `Parrot OG` (`2,467 ns/kCU`) → `Legacy JIT` (`1,694`) → `Parrot-Opt` (`1,526`) → `Condor T1` (`996`) → `Peregrine T2` (`921`, Pure T2 Hits `812` = **`3.04×` vs Parrot OG**, **`2.09×` vs Legacy JIT**)
-- **Isolated Microbenchmarks:** **2.48×** (`falcon512`), **3.37×** (`token2022_single_region`), **3.45×** (`token2022_direct_30accts_warm`), **2.52×** (`token2022_direct_30accts_cold_map`)
+- **Isolated Microbenchmarks & Bare-Metal Ceiling:** **2.48×** (`falcon512`, within **`1.77×`** of `-C target-cpu=native` Zen-5 Rust `6,438 ns`, closing **77.3%** of gap), **3.37×** (`token2022_single_region`, `4.17×` of native Rust `59.6 ns`, **75.7%** gap closed), **3.45×** (`token2022_direct_30accts_warm`), **2.52×** (`token2022_direct_30accts_cold_map`)
 - **Determinism & Tests:** **0 mismatches** across both 2,299-slot mainnet passes (bank hash `4WSMJMShUNi6rnKKC5QxcFkdCyAYT8FbtuJ8WJwkazq5`), **402/402** `solana-sbpf` tests passing.
 
 ## Figures
@@ -49,7 +49,8 @@ study/
 │   ├── report_steady_cumulative.{json,txt}    # Live mainnet cumulative report (585s)
 │   ├── report_legacy_jit.{json,txt}           # 3,017-slot upstream Agave Legacy JIT mainnet run
 │   ├── report_parrot_og.{json,txt}            # Live mainnet Parrot OG baseline run
-│   └── microbench_final.txt                   # Final aviary_vs_parrot_opt microbenchmark log
+│   ├── microbench_final.txt                   # Final aviary_vs_parrot_opt microbenchmark log
+│   └── native_x86_ceiling.txt                 # Native Rust x86-64 / Zen 5 speed-of-light runs
 └── figures/
     ├── fig1_tier_speedup_and_pmu_overview.png
     ├── fig2_top_mainnet_programs_speedup.png

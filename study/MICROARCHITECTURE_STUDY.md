@@ -264,14 +264,24 @@ Hardware-PMU-driven engineering requires rejecting plausible optimizations that 
 - **`cargo test --release` (`solana-sbpf`)**: **402 / 402 tests passed** (`173` lib, `175` execution, `27` parrot_memory, `26` verifier, `1` exercise_instructions; 0 warnings).
 - **Real Mainnet Determinism**: Both 2,299-slot mainnet replay runs (`AVIARY_PMU=mem` and `AVIARY_PMU=core`, ~5.10M randomized T0/T1/T2 executions each) completed with **0 state mismatches** and identical consensus bank hash **`4WSMJMShUNi6rnKKC5QxcFkdCyAYT8FbtuJ8WJwkazq5`** (`accounts_lt_hash: Vo128fwNvWKZB5EatsWNKucBCLqz7inGpuUtuRTu9o4`).
 
-### 8.2 Isolated Microbenchmark Summary (`examples/aviary_vs_parrot_opt.rs`)
+### 8.2 Isolated Microbenchmark Summary & Native Rust x86-64 Speed-of-Light Ceiling (`examples/aviary_vs_parrot_opt.rs`)
 
-| Workload | CU | Parrot-Opt T0 | Condor T1 | Peregrine T2 | T1 Speedup | **T2 Speedup** |
-|---|---:|---:|---:|---:|---:|---:|
-| `falcon512` (NTT crypto) | 169,936 | 28,352.1 ns | 26,684.8 ns | **11,417.3 ns** | 1.06× | **2.48×** |
-| `token2022_single_region` | 1,475 | 839.1 ns | 522.6 ns | **248.7 ns** | 1.61× | **3.37×** |
-| `token2022_direct_30accts_warm` | 1,475 | 881.8 ns | 586.4 ns | **255.9 ns** | 1.50× | **3.45×** |
-| `token2022_direct_30accts_cold_map` | 1,475 | 943.6 ns | 618.8 ns | **374.3 ns** | 1.52× | **2.52×** |
+To establish the **theoretical speed-of-light ceiling** — i.e., how close Peregrine T2 gets to compiling the exact same Rust smart contracts directly to bare-metal x86-64 with zero VM sandboxing, zero CU metering, and zero software-MMU translation — we compiled the exact source commits that produced both ELFs directly on the same AMD EPYC 9275F (Zen 5) using `rustc 1.98.1` (`opt-level = 3, lto = "fat", codegen-units = 1`, with `solana-msg` patched to a `black_box` no-op matching the VM's `SyscallLog` stub):
+
+- **`falcon512`**: `blueshift-gg/solana-falcon512 @ 0ee114f` (`entrypoint` verifying `sample_sig.bin` + message against `PREPARED_PUBKEY`)
+- **`token2022`**: `solana-program/token-2022 @ program@v11.1.0` (`entrypoint` running `solana_program_entrypoint::deserialize` + `Processor::process` on the exact same 3-account serialized Solana buffer, plus `Processor::process` alone pre-deserialized)
+
+| Workload | CU | Parrot-Opt T0 | Condor T1 | Peregrine T2 | T1 Speedup | **T2 Speedup** | Native Rust x86-64 (`-O3`) | **Native Rust Zen 5 (`target-cpu=native`)** | **T2 vs Native Zen 5** | **Gap Closed (T0 → Native)** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `falcon512` (NTT crypto) | 169,936 | 28,352.1 ns | 26,684.8 ns | **11,417.3 ns** | 1.06× | **2.48×** | 6,733.1 ns | **6,437.7 ns** | **1.77×** (`56.4%` of native) | **77.3%** |
+| `token2022_single_region` | 1,475 | 839.1 ns | 522.6 ns | **248.7 ns** | 1.61× | **3.37×** | 62.9 ns | **59.6 ns** | **4.17×** (`24.0%` of native) | **75.7%** |
+| `token2022_direct_30accts_warm` | 1,475 | 881.8 ns | 586.4 ns | **255.9 ns** | 1.50× | **3.45×** | 62.9 ns | **59.6 ns** | **4.29×** (`23.3%` of native) | **76.1%** |
+| `token2022_direct_30accts_cold_map` | 1,475 | 943.6 ns | 618.8 ns | **374.3 ns** | 1.52× | **2.52×** | 62.9 ns | **59.6 ns** | **6.28×** (`15.9%` of native) | **64.4%** |
+| *`token2022` `Processor::process` only (no deserialize)* | *1,475* | — | — | — | — | — | *19.3 ns* | ***17.4 ns*** | — | — |
+
+**Key Takeaways from the Bare-Metal Speed-of-Light Comparison:**
+1. **Compute-bound programs are already within `1.77×` of bare-metal Zen-5 Rust (`1.70×` of generic x86-64):** On `falcon512`, Peregrine T2 eliminates **77.3%** of the entire latency gap between `Parrot-Opt` (`28.35 µs`) and native `-C target-cpu=native` Rust (`6.44 µs`). The remaining `~5.0 µs` reflects irreducible sBPF VM/ISA semantics: 11-register sBPF ABI pressure (extra stack spills inside Keccak-f[1600] & NTT), scalar-only sBPF bytecode (precluding AVX2/AVX-512 vectorization of 512-point NTT), per-basic-block CU metering, and sandboxed memory translation.
+2. **Short programs are dominated by fixed VM-boundary & deserialization overhead:** On bare-metal Zen-5 Rust, `spl-token-2022`'s `Processor::process` transfer logic itself takes just **`17.4 ns`**, while `solana_program_entrypoint::deserialize` + `Vec<AccountInfo>` alloc/drop takes **`42.2 ns`** (`59.6 ns` total). Peregrine T2 closes **75.7%–76.1%** of the gap to bare-metal `entrypoint` (`839–882 ns -> 249–256 ns`); the remaining `~189 ns` is almost entirely fixed per-invocation VM boundary cost (`EbpfVm::new`, `CondorCtx` setup, discriminator lookup, `sol_log_`/`sol_memcpy_` syscall boundary crossings, and sBPF MMU region checks).
 
 ---
 
@@ -297,3 +307,4 @@ Archived datasets in `study/data/`:
 - `report_legacy_jit.{json,txt}` — 3,017-slot upstream Agave Legacy x86-64 JIT mainnet run (`5.44M` calls, `1,157` programs)
 - `report_parrot_og.{json,txt}` — Live Solana mainnet Parrot OG baseline run
 - `microbench_final.txt` — Final isolated `aviary_vs_parrot_opt` run
+- `native_x86_ceiling.txt` — Native Rust x86-64 (`-O3` & `-C target-cpu=native` Zen 5) speed-of-light runs for `falcon512 @ 0ee114f` and `spl-token-2022 @ program@v11.1.0`

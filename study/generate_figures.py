@@ -507,16 +507,26 @@ def make_fig5():
 
     for i in range(len(wk)):
         ax2.text(xm[i] - wm/2, sp1[i] + 0.08, f"{sp1[i]:.2f}×", ha="center", va="bottom", fontsize=8.8, color=C_T1, fontweight="bold")
-        ax2.text(xm[i] + wm/2, sp2[i] + 0.08, f"{sp2[i]:.2f}×\n({t2_ns[i]:.0f} ns)", ha="center", va="bottom", fontsize=8.8, color=C_T2H, fontweight="bold")
+        ax2.text(xm[i] + wm/2, sp2[i] + 0.08, f"{sp2[i]:.2f}×\n({t2_ns[i]:.0f} ns)", ha="center", va="bottom", fontsize=8.5, color=C_T2H, fontweight="bold")
+
+    # Speed-of-light native Rust Zen 5 (-O3 -C target-cpu=native) callout banner (zero overlap)
+    ax2.text(
+        1.5, 4.30,
+        "Native Rust Zen 5 (-O3 -C target-cpu=native) Speed-of-Light Ceiling:\n"
+        "Falcon-512: 6,438 ns (4.40×) → Peregrine T2 = 1.77× native (77% gap closed)\n"
+        "Token-2022: 59.6 ns entrypoint (17.4 ns proc-only) → T2 = 4.17×–4.29× native (76% gap closed)",
+        ha="center", va="center", fontsize=7.6, color="#7c2d12", fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.30", facecolor="#fff7ed", edgecolor="#f97316", lw=0.95),
+    )
 
     ax2.set_xticks(xm)
     ax2.set_xticklabels(wk, fontsize=8.8)
     ax2.set_ylabel("Speedup over Parrot-Opt T0 (higher is faster)")
-    ax2.set_ylim(0, 4.15)
-    ax2.set_title("B. Isolated Microbenchmarks (aviary_vs_parrot_opt)")
+    ax2.set_ylim(0, 5.35)
+    ax2.set_title("B. Isolated Microbenchmarks vs Native Rust Zen 5 Ceiling")
     ax2.yaxis.grid(True, linestyle="--", alpha=0.55)
     ax2.set_axisbelow(True)
-    ax2.legend(loc="upper left", frameon=True, facecolor="white", edgecolor="#cbd5e1", fontsize=8.8)
+    ax2.legend(loc="upper center", ncol=3, frameon=True, facecolor="white", edgecolor="#cbd5e1", fontsize=8.0)
 
     fig.suptitle("Optimization Campaign Trajectory & Single-Program Microbenchmarks", fontsize=14, fontweight="bold", y=1.02)
     plt.tight_layout()

@@ -1,0 +1,27 @@
+# Native Rust x86-64 Speed-of-Light Benchmark (AMD EPYC 9275F Zen 5)
+# rustc: rustc 1.98.1 (48a229cea 2026-09-01)
+# falcon512 source: blueshift-gg/solana-falcon512 @ 0ee114f669c08bbaa37a607eb596db0214bd762f
+# token2022 source: solana-program/token-2022 @ program@v11.1.0 (8867f751c0f69367ba03af4f85510b5611989491)
+# Profile: opt-level=3, lto=fat, codegen-units=1, solana-msg patched to black_box no-op (matching VM SyscallLog)
+
+=== Generic x86-64 (-C opt-level=3 -C lto=fat) ===
+falcon512_native_entrypoint      |    6719.2 ns (  39.5 ns/1kCU) | iters=20000
+token2022_native_entrypoint      |      60.7 ns (  41.1 ns/1kCU) | iters=200000
+token2022_native_processor_only  |      19.9 ns (  13.5 ns/1kCU) | iters=200000
+falcon512_native_entrypoint      |    6733.1 ns (  39.6 ns/1kCU) | iters=20000
+token2022_native_entrypoint      |      62.9 ns (  42.6 ns/1kCU) | iters=200000
+token2022_native_processor_only  |      19.3 ns (  13.1 ns/1kCU) | iters=200000
+falcon512_native_entrypoint      |    6876.6 ns (  40.5 ns/1kCU) | iters=20000
+token2022_native_entrypoint      |      63.8 ns (  43.3 ns/1kCU) | iters=200000
+token2022_native_processor_only  |      18.8 ns (  12.8 ns/1kCU) | iters=200000
+
+=== Native Zen 5 (-C opt-level=3 -C lto=fat -C target-cpu=native) ===
+falcon512_native_entrypoint      |    6452.5 ns (  38.0 ns/1kCU) | iters=20000
+token2022_native_entrypoint      |      59.2 ns (  40.1 ns/1kCU) | iters=200000
+token2022_native_processor_only  |      17.5 ns (  11.8 ns/1kCU) | iters=200000
+falcon512_native_entrypoint      |    6437.7 ns (  37.9 ns/1kCU) | iters=20000
+token2022_native_entrypoint      |      59.6 ns (  40.4 ns/1kCU) | iters=200000
+token2022_native_processor_only  |      17.4 ns (  11.8 ns/1kCU) | iters=200000
+falcon512_native_entrypoint      |    6431.1 ns (  37.8 ns/1kCU) | iters=20000
+token2022_native_entrypoint      |      61.9 ns (  41.9 ns/1kCU) | iters=200000
+token2022_native_processor_only  |      17.0 ns (  11.6 ns/1kCU) | iters=200000
