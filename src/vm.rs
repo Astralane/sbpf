@@ -506,9 +506,6 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                 }
 
                 ExecutionMode::Jit => {
-                    let Some(compiled_program) = executable.get_compiled_program() else {
-                        return (0, ProgramResult::Err(EbpfError::JitNotCompiled));
-                    };
                     #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
                     {
                         crate::aviary::ensure_init();
@@ -519,15 +516,18 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                                 aviary_t1_ready = true;
                                 aviary_t2_ready = executable.condor.peregrine.has_specs();
                                 if ab_max_tier >= 2 && crate::aviary::peregrine::is_enabled() {
-                                    if let Some(dk) = executable
+                                    let cached_fd = match executable
                                         .condor
                                         .peregrine
                                         .try_dispatch(executable, condor_prog, self)
                                     {
-                                        peregrine_hit = Some(dk);
-                                        aviary_actual_tier = crate::aviary::TIER_T2_PEREGRINE;
-                                        break 'execute;
-                                    }
+                                        crate::aviary::peregrine::DispatchOutcome::Hit(dk) => {
+                                            peregrine_hit = Some(dk);
+                                            aviary_actual_tier = crate::aviary::TIER_T2_PEREGRINE;
+                                            break 'execute;
+                                        }
+                                        crate::aviary::peregrine::DispatchOutcome::Miss(fd) => fd,
+                                    };
                                     if let Some(sample) = executable.condor.peregrine.try_pgo_sample(
                                         executable,
                                         condor_prog,
@@ -539,10 +539,11 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                                         break 'execute;
                                     }
                                     if executable.condor.peregrine.wants_feedback() {
-                                        peregrine_t1_fd =
+                                        peregrine_t1_fd = cached_fd.or_else(|| {
                                             crate::aviary::peregrine::fast_extract_disc_from_vm(
                                                 self,
-                                            );
+                                            )
+                                        });
                                     }
                                     aviary_actual_tier = crate::aviary::TIER_T1_CONDOR;
                                     condor_prog.invoke(executable, self);
@@ -558,6 +559,9 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                             }
                         }
                     }
+                    let Some(compiled_program) = executable.get_compiled_program() else {
+                        return (0, ProgramResult::Err(EbpfError::JitNotCompiled));
+                    };
                     #[cfg(target_arch = "x86_64")]
                     if compiled_program.parrot {
                         #[cfg(not(target_os = "windows"))]

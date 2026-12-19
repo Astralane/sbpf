@@ -9,9 +9,10 @@
 //!   Enables Aviary tiering automatically (defaults to `peregrine`, i.e., T0 → T1 → T2).
 //! - `AVIARY_ASYNC=1` (default `1`; set `0` for deterministic synchronous compilation in tests/benches).
 //! - `AVIARY_COMPILE_THREADS=4` (background compiler worker thread count, default `4`).
-//! - `AVIARY_MAX_T1_PROGRAMS=64` (max Tier-1 programs compiled per process, default `64`).
-//! - `AVIARY_PROMOTE_CU=5000000` / `AVIARY_PROMOTE_CALLS=32` (Tier-1 promotion thresholds).
-//! - `AVIARY_T2_PROMOTE_CU=1000000` / `AVIARY_T2_PROMOTE_CALLS=32` / `AVIARY_T2_MAX_SPECS=4`.
+//! - `AVIARY_MAX_T1_PROGRAMS=0` (optional hard Tier-1 program count cap; `0` = unlimited, governed by `AVIARY_MAX_CODE_MB`).
+//! - `AVIARY_MAX_CODE_MB=2048` (soft compiled `.text` byte budget in MiB across Tier-1 & Tier-2; `0` = unlimited).
+//! - `AVIARY_PROMOTE_CU=2000000` / `AVIARY_PROMOTE_CU_PER_INSN=100` / `AVIARY_PROMOTE_CALLS` (size-scaled Tier-1 promotion thresholds).
+//! - `AVIARY_T2_PROMOTE_CU=1000000` / `AVIARY_T2_PROMOTE_CALLS=32` / `AVIARY_T2_MAX_SPECS=8`.
 //! - `AVIARY_AB_MODE=off|call|window` (default `call` if `AVIARY_AB_DIR` is set, else `off`).
 //! - `AVIARY_AB_TIERS=0,1,2` (tiers rotated in A/B mode: `0`=Parrot/Legacy T0, `1`=Condor T1, `2`=Peregrine T2).
 //! - `AVIARY_AB_WINDOW_SECS=10` (rotation period in seconds when `AVIARY_AB_MODE=window`).
@@ -22,7 +23,6 @@ pub mod condor;
 pub mod peregrine;
 
 use std::cell::Cell;
-use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
     Arc, Condvar, Mutex, OnceLock,
@@ -58,7 +58,10 @@ pub struct AviaryConfig {
     pub peregrine_enabled: bool,
     pub async_compile: bool,
     pub compile_threads: usize,
+    /// Optional hard program-count cap (`0` = unlimited, V8-style; bounded by `max_code_bytes`).
     pub max_t1_programs: usize,
+    /// Compiled `.text` byte budget across Tier 1 & Tier 2 (`0` = unlimited; default 2048 MiB).
+    pub max_code_bytes: usize,
     pub ab_mode: AviaryAbMode,
     pub ab_tiers: Vec<u8>,
     pub ab_window_secs: u64,
@@ -114,9 +117,14 @@ pub fn config() -> &'static AviaryConfig {
         let compile_threads = env_u64("AVIARY_COMPILE_THREADS")
             .map(|v| (v as usize).clamp(1, 16))
             .unwrap_or(4);
+        // Default 0 = unlimited program count (V8-style: bounded by code-byte budget + size-scaled
+        // promotion thresholds + Agave ProgramCache lifetime, never permanent FCFS lockout).
         let max_t1_programs = env_u64("AVIARY_MAX_T1_PROGRAMS")
             .map(|v| v as usize)
-            .unwrap_or(64);
+            .unwrap_or(0);
+        let max_code_bytes = env_u64("AVIARY_MAX_CODE_MB")
+            .map(|mb| (mb as usize).saturating_mul(1024 * 1024))
+            .unwrap_or(2048 * 1024 * 1024);
 
         let ab_mode = match std::env::var("AVIARY_AB_MODE")
             .ok()
@@ -160,6 +168,9 @@ pub fn config() -> &'static AviaryConfig {
         if let Some(cu) = env_u64("AVIARY_PROMOTE_CU") {
             condor::set_promote_cu(cu);
         }
+        if let Some(cu_per_insn) = env_u64("AVIARY_PROMOTE_CU_PER_INSN") {
+            condor::set_promote_cu_per_insn(cu_per_insn);
+        }
         if let Some(calls) = env_u64("AVIARY_PROMOTE_CALLS") {
             condor::set_promote_calls(calls);
         }
@@ -192,12 +203,13 @@ pub fn config() -> &'static AviaryConfig {
 
         if condor_enabled {
             eprintln!(
-                "[AVIARY] initialized: condor={} peregrine={} async={} threads={} max_t1={} ab_mode={:?} ab_tiers={:?} ab_window={}s",
+                "[AVIARY] initialized: condor={} peregrine={} async={} threads={} max_t1={} max_code_mb={} ab_mode={:?} ab_tiers={:?} ab_window={}s",
                 condor_enabled,
                 peregrine_enabled,
                 async_compile,
                 compile_threads,
                 max_t1_programs,
+                max_code_bytes / (1024 * 1024),
                 ab_mode,
                 ab_tiers,
                 ab_window_secs,
@@ -210,6 +222,7 @@ pub fn config() -> &'static AviaryConfig {
             async_compile,
             compile_threads,
             max_t1_programs,
+            max_code_bytes,
             ab_mode,
             ab_tiers,
             ab_window_secs,
@@ -318,6 +331,7 @@ pub struct AviaryPoolStats {
     pub t2_failed: u64,
     pub t2_compile_ms_total: u64,
     pub queue_dropped: u64,
+    pub live_code_bytes: u64,
 }
 
 static STAT_T1_QUEUED: AtomicU64 = AtomicU64::new(0);
@@ -332,6 +346,7 @@ static STAT_T2_FAILED: AtomicU64 = AtomicU64::new(0);
 static STAT_T2_COMPILE_MS: AtomicU64 = AtomicU64::new(0);
 static STAT_QUEUE_DROPPED: AtomicU64 = AtomicU64::new(0);
 static T1_CLAIMED_COUNT: AtomicUsize = AtomicUsize::new(0);
+static LIVE_CODE_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// Returns a point-in-time snapshot of Aviary background compiler pool counters.
 pub fn pool_stats() -> AviaryPoolStats {
@@ -347,11 +362,44 @@ pub fn pool_stats() -> AviaryPoolStats {
         t2_failed: STAT_T2_FAILED.load(Ordering::Relaxed),
         t2_compile_ms_total: STAT_T2_COMPILE_MS.load(Ordering::Relaxed),
         queue_dropped: STAT_QUEUE_DROPPED.load(Ordering::Relaxed),
+        live_code_bytes: LIVE_CODE_BYTES.load(Ordering::Relaxed) as u64,
     }
 }
 
+pub(crate) fn record_code_bytes_added(bytes: usize) {
+    LIVE_CODE_BYTES.fetch_add(bytes, Ordering::Relaxed);
+}
+
+pub(crate) fn record_code_bytes_freed(bytes: usize) {
+    let mut cur = LIVE_CODE_BYTES.load(Ordering::Relaxed);
+    loop {
+        let next = cur.saturating_sub(bytes);
+        match LIVE_CODE_BYTES.compare_exchange_weak(
+            cur,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(v) => cur = v,
+        }
+    }
+}
+
+pub(crate) fn has_code_byte_headroom() -> bool {
+    let max_bytes = config().max_code_bytes;
+    max_bytes == 0 || LIVE_CODE_BYTES.load(Ordering::Relaxed) < max_bytes
+}
+
 pub(crate) fn try_claim_t1_budget() -> bool {
+    if !has_code_byte_headroom() {
+        return false;
+    }
     let max = config().max_t1_programs;
+    if max == 0 {
+        T1_CLAIMED_COUNT.fetch_add(1, Ordering::Relaxed);
+        return true;
+    }
     let mut cur = T1_CLAIMED_COUNT.load(Ordering::Relaxed);
     loop {
         if cur >= max {
@@ -370,7 +418,19 @@ pub(crate) fn try_claim_t1_budget() -> bool {
 }
 
 pub(crate) fn release_t1_budget() {
-    T1_CLAIMED_COUNT.fetch_sub(1, Ordering::Relaxed);
+    let mut cur = T1_CLAIMED_COUNT.load(Ordering::Relaxed);
+    loop {
+        let next = cur.saturating_sub(1);
+        match T1_CLAIMED_COUNT.compare_exchange_weak(
+            cur,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(v) => cur = v,
+        }
+    }
 }
 
 pub(crate) enum CompileJob {
@@ -378,6 +438,7 @@ pub(crate) enum CompileJob {
         exec_ptr: usize,
         slot: Arc<condor::CondorSlot>,
         snapshot: condor::ProgramSnapshot,
+        sbpf_insns: usize,
     },
     Tier2 {
         exec_ptr: usize,
@@ -387,7 +448,35 @@ pub(crate) enum CompileJob {
         disc: peregrine::DiscKey,
         guard: peregrine::PeregrineGuard,
         trace: peregrine::PgoTrace,
+        cand_cu: u64,
     },
+}
+
+impl CompileJob {
+    /// Live ROI score = live CU demand divided by estimated compile cost (sBPF insns / hot fns).
+    /// Re-evaluated on dequeue so any surging program immediately front-runs the queue (V8-style).
+    #[inline]
+    fn live_roi(&self) -> f64 {
+        match self {
+            CompileJob::Tier1 {
+                slot, sbpf_insns, ..
+            } => {
+                let cu = slot.live_cum_cu().max(1) as f64;
+                let cost = (*sbpf_insns).max(64) as f64;
+                cu / cost
+            }
+            CompileJob::Tier2 {
+                slot,
+                trace,
+                cand_cu,
+                ..
+            } => {
+                let cu = (*cand_cu).saturating_add(slot.live_condor_cu() / 8).max(1) as f64;
+                let cost = trace.hot_fns.len().max(1) as f64;
+                cu / cost
+            }
+        }
+    }
 }
 
 const MAX_T1_QUEUE: usize = 1024;
@@ -395,8 +484,42 @@ const MAX_T2_QUEUE: usize = 1024;
 
 #[derive(Default)]
 struct PriorityQueueState {
-    t2: VecDeque<CompileJob>,
-    t1: VecDeque<CompileJob>,
+    t2: Vec<CompileJob>,
+    t1: Vec<CompileJob>,
+}
+
+impl PriorityQueueState {
+    fn pop_best(vec: &mut Vec<CompileJob>) -> Option<CompileJob> {
+        if vec.is_empty() {
+            return None;
+        }
+        let mut best_idx = 0usize;
+        let mut best_score = vec[0].live_roi();
+        for (i, j) in vec.iter().enumerate().skip(1) {
+            let s = j.live_roi();
+            if s > best_score {
+                best_score = s;
+                best_idx = i;
+            }
+        }
+        Some(vec.swap_remove(best_idx))
+    }
+
+    fn worst_index(vec: &[CompileJob]) -> Option<(usize, f64)> {
+        if vec.is_empty() {
+            return None;
+        }
+        let mut worst_idx = 0usize;
+        let mut worst_score = vec[0].live_roi();
+        for (i, j) in vec.iter().enumerate().skip(1) {
+            let s = j.live_roi();
+            if s < worst_score {
+                worst_score = s;
+                worst_idx = i;
+            }
+        }
+        Some((worst_idx, worst_score))
+    }
 }
 
 struct WorkerPool {
@@ -418,11 +541,11 @@ fn worker_pool() -> &'static WorkerPool {
                         let (lock, cvar) = &*q;
                         let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
-                            // Always prioritize hot Tier 2 Peregrine specs ahead of cold tail Tier 1 compiles.
-                            if let Some(j) = st.t2.pop_front() {
+                            // Always prioritize highest-ROI Tier 2 Peregrine specs ahead of Tier 1.
+                            if let Some(j) = PriorityQueueState::pop_best(&mut st.t2) {
                                 break j;
                             }
-                            if let Some(j) = st.t1.pop_front() {
+                            if let Some(j) = PriorityQueueState::pop_best(&mut st.t1) {
                                 break j;
                             }
                             st = cvar.wait(st).unwrap_or_else(|e| e.into_inner());
@@ -441,6 +564,7 @@ fn run_compile_job(job: CompileJob) {
             exec_ptr,
             slot,
             snapshot,
+            ..
         } => {
             STAT_T1_QUEUED.fetch_sub(1, Ordering::Relaxed);
             STAT_T1_COMPILING.fetch_add(1, Ordering::Relaxed);
@@ -450,11 +574,13 @@ fn run_compile_job(job: CompileJob) {
             STAT_T1_COMPILING.fetch_sub(1, Ordering::Relaxed);
             STAT_T1_COMPILE_MS.fetch_add(ms, Ordering::Relaxed);
             match res {
-                Ok(compiled) => {
+                Ok(mut compiled) => {
+                    compiled.budget_counted = true;
                     STAT_T1_READY.fetch_add(1, Ordering::Relaxed);
                     slot.publish_compiled(exec_ptr, compiled, ms);
                 }
                 Err(err) => {
+                    release_t1_budget();
                     STAT_T1_FAILED.fetch_add(1, Ordering::Relaxed);
                     eprintln!(
                         "[AVIARY] T1 Condor compile failed (insns={}, ver={:?}): {}",
@@ -474,6 +600,7 @@ fn run_compile_job(job: CompileJob) {
             disc,
             guard,
             trace,
+            ..
         } => {
             STAT_T2_QUEUED.fetch_sub(1, Ordering::Relaxed);
             STAT_T2_COMPILING.fetch_add(1, Ordering::Relaxed);
@@ -485,7 +612,8 @@ fn run_compile_job(job: CompileJob) {
             STAT_T2_COMPILING.fetch_sub(1, Ordering::Relaxed);
             STAT_T2_COMPILE_MS.fetch_add(ms, Ordering::Relaxed);
             match res {
-                Ok(compiled) => {
+                Ok(mut compiled) => {
+                    compiled.budget_counted = true;
                     STAT_T2_READY.fetch_add(1, Ordering::Relaxed);
                     slot.peregrine.publish_spec(exec_ptr, disc, compiled);
                 }
@@ -503,18 +631,34 @@ pub(crate) fn submit_tier1(
     slot: Arc<condor::CondorSlot>,
     snapshot: condor::ProgramSnapshot,
 ) -> bool {
+    let sbpf_insns = (snapshot.text_bytes.len() / 8).max(1);
+    let new_job = CompileJob::Tier1 {
+        exec_ptr,
+        slot,
+        snapshot,
+        sbpf_insns,
+    };
     let (lock, cvar) = &*worker_pool().queue;
     let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
     if st.t1.len() >= MAX_T1_QUEUE {
+        let new_roi = new_job.live_roi();
+        if let Some((worst_idx, worst_roi)) = PriorityQueueState::worst_index(&st.t1) {
+            if new_roi > worst_roi {
+                let evicted = st.t1.swap_remove(worst_idx);
+                if let CompileJob::Tier1 { slot: ev_slot, .. } = evicted {
+                    ev_slot.revert_queued_to_cold();
+                    release_t1_budget();
+                }
+                st.t1.push(new_job);
+                cvar.notify_one();
+                return true;
+            }
+        }
         STAT_QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
         return false;
     }
     STAT_T1_QUEUED.fetch_add(1, Ordering::Relaxed);
-    st.t1.push_back(CompileJob::Tier1 {
-        exec_ptr,
-        slot,
-        snapshot,
-    });
+    st.t1.push(new_job);
     cvar.notify_one();
     true
 }
@@ -527,15 +671,12 @@ pub(crate) fn submit_tier2(
     disc: peregrine::DiscKey,
     guard: peregrine::PeregrineGuard,
     trace: peregrine::PgoTrace,
+    cand_cu: u64,
 ) -> bool {
-    let (lock, cvar) = &*worker_pool().queue;
-    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if st.t2.len() >= MAX_T2_QUEUE {
-        STAT_QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
+    if !has_code_byte_headroom() {
         return false;
     }
-    STAT_T2_QUEUED.fetch_add(1, Ordering::Relaxed);
-    st.t2.push_back(CompileJob::Tier2 {
+    let new_job = CompileJob::Tier2 {
         exec_ptr,
         slot,
         tier1,
@@ -543,7 +684,33 @@ pub(crate) fn submit_tier2(
         disc,
         guard,
         trace,
-    });
+        cand_cu,
+    };
+    let (lock, cvar) = &*worker_pool().queue;
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if st.t2.len() >= MAX_T2_QUEUE {
+        let new_roi = new_job.live_roi();
+        if let Some((worst_idx, worst_roi)) = PriorityQueueState::worst_index(&st.t2) {
+            if new_roi > worst_roi {
+                let evicted = st.t2.swap_remove(worst_idx);
+                if let CompileJob::Tier2 {
+                    slot: ev_slot,
+                    disc: ev_disc,
+                    ..
+                } = evicted
+                {
+                    ev_slot.peregrine.revert_attempted(&ev_disc);
+                }
+                st.t2.push(new_job);
+                cvar.notify_one();
+                return true;
+            }
+        }
+        STAT_QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    STAT_T2_QUEUED.fetch_add(1, Ordering::Relaxed);
+    st.t2.push(new_job);
     cvar.notify_one();
     true
 }

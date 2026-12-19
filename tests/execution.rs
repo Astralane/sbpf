@@ -31,7 +31,7 @@ use solana_sbpf::{
         TCP_SACK_MATCH, TCP_SACK_NOMATCH,
     },
     verifier::RequisiteVerifier,
-    vm::{Config, ContextObject},
+    vm::{Config, ContextObject, EncryptedHostAddressToEbpfVm},
 };
 use std::{fs::File, io::Read, sync::Arc};
 
@@ -2875,6 +2875,475 @@ fn test_call_memfrob() {
     );
 }
 
+/// Consumes its first argument from the budget and returns what then remains of it, which makes
+/// what had been charged for the instructions up to the syscall a part of the result.
+struct SyscallConsume;
+
+impl BuiltinFunctionDefinition<TestContextObject> for SyscallConsume {
+    type Error = Box<dyn std::error::Error>;
+
+    fn rust(
+        context_object: &mut TestContextObject,
+        amount: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+    ) -> Result<u64, Self::Error> {
+        context_object.consume(amount);
+        Ok(context_object.get_remaining())
+    }
+}
+
+#[test]
+fn test_syscall_consumes_budget() {
+    // 9 instructions, and the syscalls consume another 10 and 5.
+    test_syscall_asm!(
+        "
+        mov64 r6, 0
+        mov64 r1, 10
+        syscall bpf_syscall_consume
+        add64 r6, r0
+        mov64 r1, 5
+        syscall bpf_syscall_consume
+        add64 r6, r0
+        mov64 r0, r6
+        exit",
+        NO_INPUT,
+        (
+            "bpf_syscall_consume" => SyscallConsume,
+        ),
+        TestContextObject::new(24),
+        // `24 - 3 - 10` and `24 - 6 - 15` were left after the syscalls.
+        ProgramResult::Ok(11 + 3),
+    );
+}
+
+#[test]
+fn test_syscall_consumes_remaining_budget() {
+    // The syscall leaves just enough for the two instructions after it, ...
+    test_syscall_asm!(
+        "
+        mov64 r1, 4
+        syscall bpf_syscall_consume
+        add64 r0, 1
+        exit",
+        NO_INPUT,
+        (
+            "bpf_syscall_consume" => SyscallConsume,
+        ),
+        TestContextObject::new(8),
+        ProgramResult::Ok(3),
+    );
+    // ... for one of them, ...
+    test_syscall_asm!(
+        "
+        mov64 r1, 5
+        syscall bpf_syscall_consume
+        add64 r0, 1
+        exit",
+        NO_INPUT,
+        (
+            "bpf_syscall_consume" => SyscallConsume,
+        ),
+        TestContextObject::new(8),
+        ProgramResult::Err(EbpfError::ExceededMaxInstructions),
+    );
+    // ... nothing at all, ...
+    test_syscall_asm!(
+        "
+        mov64 r1, 6
+        syscall bpf_syscall_consume
+        add64 r0, 1
+        exit",
+        NO_INPUT,
+        (
+            "bpf_syscall_consume" => SyscallConsume,
+        ),
+        TestContextObject::new(8),
+        ProgramResult::Err(EbpfError::ExceededMaxInstructions),
+    );
+    // ... or tries to consume more than there is.
+    test_syscall_asm!(
+        "
+        mov64 r1, 1000
+        syscall bpf_syscall_consume
+        add64 r0, 1
+        exit",
+        NO_INPUT,
+        (
+            "bpf_syscall_consume" => SyscallConsume,
+        ),
+        TestContextObject::new(8),
+        ProgramResult::Err(EbpfError::ExceededMaxInstructions),
+    );
+}
+
+#[test]
+fn test_syscall_with_budget_exhausted() {
+    // The syscall is the last instruction within the budget, so it is executed, and what follows
+    // it is not.
+    test_syscall_asm!(
+        "
+        mov64 r1, 0
+        syscall bpf_syscall_consume
+        add64 r0, 1
+        exit",
+        NO_INPUT,
+        (
+            "bpf_syscall_consume" => SyscallConsume,
+        ),
+        TestContextObject::new(2),
+        ProgramResult::Err(EbpfError::ExceededMaxInstructions),
+    );
+    // Likewise in a function, where the budget must not be mistaken for that of the caller.
+    test_syscall_asm!(
+        "
+        mov64 r1, 0
+        call function_foo
+        add64 r0, 1
+        exit
+        function_foo:
+        syscall bpf_syscall_consume
+        exit",
+        NO_INPUT,
+        (
+            "bpf_syscall_consume" => SyscallConsume,
+        ),
+        TestContextObject::new(3),
+        ProgramResult::Err(EbpfError::ExceededMaxInstructions),
+    );
+    // A failing syscall that is the last instruction within the budget reports its own error.
+    test_syscall_asm!(
+        "
+        mov64 r1, 0
+        call function_foo
+        exit
+        function_foo:
+        syscall bpf_syscall_err
+        exit",
+        NO_INPUT,
+        (
+            "bpf_syscall_err" => SyscallErr,
+        ),
+        TestContextObject::new(3),
+        ProgramResult::Err(EbpfError::SyscallError(Box::new(EbpfError::DivideByZero))),
+    );
+}
+
+#[test]
+fn test_syscall_in_nested_internal_calls() {
+    test_syscall_asm!(
+        "
+        mov64 r6, 0x100000
+        mov64 r7, 0x200000
+        mov64 r1, 1
+        call function_a
+        add64 r0, r6
+        add64 r0, r7
+        exit
+        function_a:
+        mov64 r6, 0x1000
+        stxdw [r10-8], r6
+        call function_b
+        ldxdw r2, [r10-8]
+        add64 r0, r2
+        add64 r0, r6
+        exit
+        function_b:
+        mov64 r7, 0x10
+        stxdw [r10-16], r7
+        mov64 r2, 2
+        mov64 r3, 3
+        mov64 r4, 4
+        mov64 r5, 5
+        syscall bpf_gather_bytes
+        ldxdw r3, [r10-16]
+        add64 r0, r3
+        add64 r0, r7
+        add64 r0, r1
+        add64 r0, r5
+        exit",
+        NO_INPUT,
+        (
+            "bpf_gather_bytes" => test_syscalls::SyscallGatherBytes,
+        ),
+        TestContextObject::new(27),
+        ProgramResult::Ok(0x0102030405 + 0x10 + 0x10 + 1 + 5 + 0x1000 + 0x1000 + 0x300000),
+    );
+}
+
+#[test]
+fn test_err_syscall_error_in_nested_internal_calls() {
+    test_syscall_asm!(
+        "
+        mov64 r1, 1
+        call function_a
+        exit
+        function_a:
+        mov64 r6, 5
+        call function_b
+        exit
+        function_b:
+        mov64 r0, 7
+        syscall bpf_syscall_err
+        exit",
+        NO_INPUT,
+        (
+            "bpf_syscall_err" => SyscallErr,
+        ),
+        TestContextObject::new(6),
+        ProgramResult::Err(EbpfError::SyscallError(Box::new(EbpfError::DivideByZero))),
+    );
+}
+
+/// Returns a mix of `N` and all of its arguments, see [`mix`].
+struct SyscallMix<const N: u64>;
+
+impl<const N: u64> BuiltinFunctionDefinition<TestContextObject> for SyscallMix<N> {
+    type Error = Box<dyn std::error::Error>;
+
+    fn rust(
+        _: &mut TestContextObject,
+        a: u64,
+        b: u64,
+        c: u64,
+        d: u64,
+        e: u64,
+    ) -> Result<u64, Self::Error> {
+        Ok(mix(N, [a, b, c, d, e]))
+    }
+}
+
+fn mix(n: u64, arguments: [u64; 5]) -> u64 {
+    arguments.iter().fold(n.wrapping_add(1), |mixed, argument| {
+        mixed.wrapping_mul(0x100_0000_01b3) ^ argument
+    })
+}
+
+/// Registers `SyscallMix::<N>` as `mix_N` for each `N` given. Evaluates to the list of them.
+macro_rules! register_mix_syscalls {
+    ($loader:expr, $($n:literal)*) => {{
+        $(SyscallMix::<$n>::register(&mut $loader, concat!("mix_", $n)).unwrap();)*
+        [$($n as u64),*]
+    }};
+}
+
+#[test]
+fn test_many_syscalls() {
+    // Every syscall of a loader with many of them is called, in two different orders, each with
+    // all five arguments and the result of the one before it.
+    for &sbpf_version in SBPFVersion::ALL {
+        let mut loader = BuiltinProgram::new_loader(Config {
+            enabled_sbpf_versions: sbpf_version..=sbpf_version,
+            ..Config::default()
+        });
+        let syscalls = register_mix_syscalls!(
+            loader,
+            0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23
+            24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47
+        );
+        let order: Vec<u64> = syscalls
+            .iter()
+            .chain(syscalls.iter().rev().step_by(3))
+            .copied()
+            .collect();
+        let mut source = String::from("mov64 r6, 0\n");
+        let mut expected = 0;
+        for &n in &order {
+            source.push_str(&format!(
+                "
+                mov64 r1, {n}
+                mov64 r2, r6
+                mov64 r3, 3
+                mov64 r4, 4
+                mov64 r5, 5
+                syscall mix_{n}
+                mov64 r6, r0"
+            ));
+            expected = mix(n, [n, expected, 3, 4, 5]);
+        }
+        source.push_str(
+            "
+            mov64 r0, r6
+            exit",
+        );
+        #[allow(unused_mut)]
+        let mut executable = assemble(&source, Arc::new(loader)).unwrap();
+        test_interpreter_and_jit!(
+            executable,
+            NO_INPUT,
+            TestContextObject::new(3 + 7 * order.len() as u64),
+            ProgramResult::Ok(expected),
+        );
+    }
+}
+
+#[test]
+fn test_err_syscall_unregistered() {
+    // A `CALL_IMM` with a key that is neither a syscall of the loader (which has others) nor a
+    // function of the program. The meter is checked before the error.
+    let registered = ebpf::hash_symbol_name(b"bpf_gather_bytes");
+    for &sbpf_version in SBPFVersion::ALL {
+        let mut loader = BuiltinProgram::new_loader(Config {
+            enabled_sbpf_versions: sbpf_version..=sbpf_version,
+            ..Config::default()
+        });
+        test_syscalls::SyscallGatherBytes::register(&mut loader, "bpf_gather_bytes").unwrap();
+        test_syscalls::SyscallMemFrob::register(&mut loader, "bpf_mem_frob").unwrap();
+        SyscallErr::register(&mut loader, "bpf_syscall_err").unwrap();
+        let loader = Arc::new(loader);
+        for key in [
+            0,
+            1,
+            u32::MAX,
+            ebpf::hash_symbol_name(b"unregistered"),
+            registered ^ 1,
+            registered ^ 1 << 31,
+            registered.rotate_left(16),
+        ] {
+            let mut prog = [
+                [0xb7, 0x00, 0, 0, 0, 0, 0, 0], // mov64 r0, 0
+                [0xb7, 0x01, 0, 0, 1, 0, 0, 0], // mov64 r1, 1
+                [0x85, 0x00, 0, 0, 0, 0, 0, 0], // call imm (a syscall where they are static)
+                [0x95, 0, 0, 0, 0, 0, 0, 0],    // exit
+            ]
+            .concat();
+            LittleEndian::write_u32(&mut prog[20..], key);
+            for (budget, expected) in [
+                (2, EbpfError::ExceededMaxInstructions),
+                (3, EbpfError::UnsupportedInstruction),
+            ] {
+                #[allow(unused_mut)]
+                let mut executable = Executable::<TestContextObject>::from_text_bytes(
+                    &prog,
+                    loader.clone(),
+                    sbpf_version,
+                    FunctionRegistry::default(),
+                )
+                .unwrap();
+                test_interpreter_and_jit!(
+                    executable,
+                    NO_INPUT,
+                    TestContextObject::new(budget),
+                    ProgramResult::Err(expected),
+                );
+            }
+        }
+    }
+}
+
+/// Returns what a built-in function gets to see of the VM besides its arguments, as selected by
+/// the first one.
+fn syscall_peek(
+    mut vm: EncryptedHostAddressToEbpfVm<TestContextObject>,
+    selector: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+) {
+    // SAFETY: there are no other references to the VM while a built-in function runs.
+    unsafe {
+        vm.with_vm(|vm| {
+            let seen = match selector {
+                0..=5 => vm.registers[selector as usize],
+                6 => vm.due_insn_count,
+                7 => vm.previous_instruction_meter,
+                _ => vm.context().get_remaining(),
+            };
+            vm.program_result = ProgramResult::Ok(seen);
+        })
+    }
+}
+
+#[cfg(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64"))]
+#[test]
+fn test_syscall_sees_vm_state() {
+    use solana_sbpf::vm::{CallFrame, ExecutionMode};
+    // Not compared with the other JIT compiler, which does not store the registers in the VM for
+    // syscalls.
+    const BUDGET: u64 = 100;
+    for sbpf_version in [SBPFVersion::V0, SBPFVersion::V3] {
+        let mut loader = BuiltinProgram::new_loader(Config {
+            enabled_sbpf_versions: sbpf_version..=sbpf_version,
+            ..Config::default()
+        });
+        loader
+            .register_function(
+                "bpf_syscall_peek",
+                (syscall_peek, |jit| jit.emit_external_call(syscall_peek)),
+            )
+            .unwrap();
+        let loader = Arc::new(loader);
+        for (selector, expected) in [
+            // r0 to r5.
+            (0, 0x10),
+            (1, 1),
+            (2, 0x12),
+            (3, 0x13),
+            (4, 0x14),
+            (5, 0x15),
+            // The budget of the previous syscall and how much of it has been used since, which
+            // `with_vm` has consumed.
+            (6, 6),
+            (7, BUDGET - 8),
+            (8, BUDGET - 14),
+        ] {
+            let executable = assemble::<TestContextObject>(
+                &format!(
+                    "
+                    mov64 r6, 0x66
+                    call function_foo
+                    exit
+                    function_foo:
+                    mov64 r1, 8
+                    mov64 r2, 0x12
+                    mov64 r3, 0x13
+                    mov64 r4, 0x14
+                    mov64 r5, 0x15
+                    syscall bpf_syscall_peek
+                    mov64 r0, 0x10
+                    mov64 r1, {selector}
+                    add64 r6, 1
+                    add64 r6, 1
+                    add64 r6, 1
+                    syscall bpf_syscall_peek
+                    exit"
+                ),
+                loader.clone(),
+            )
+            .unwrap();
+            executable.parrot_compile().unwrap();
+            for (name, mode) in [
+                ("interpreter", ExecutionMode::Interpreted),
+                ("parrot jit", ExecutionMode::Jit),
+                ("parrot interpreter", ExecutionMode::ParrotInterpreted),
+            ] {
+                let mut context_object = TestContextObject::new(BUDGET);
+                create_vm!(
+                    vm,
+                    &executable,
+                    &mut context_object,
+                    stack,
+                    heap,
+                    vec![]
+                );
+                let mut mode = mode;
+                let mut call_frames = vec![CallFrame::default(); Config::default().max_call_depth];
+                let (instruction_count, result) =
+                    vm.execute_program(&executable, &mut mode, &mut call_frames);
+                assert_eq!(
+                    format!("{result:?}"),
+                    format!("{:?}", ProgramResult::Ok(expected)),
+                    "{name} {sbpf_version:?} selector {selector}"
+                );
+                assert_eq!(instruction_count, 16, "{name}");
+            }
+        }
+    }
+}
+
 declare_builtin_function!(
     /// For test_nested_vm_syscall()
     SyscallNestedVm,
@@ -4872,6 +5341,282 @@ fn test_access_violation_handler() {
     }
 }
 
+declare_builtin_function!(
+    /// Changes the region at `MM_INPUT_START` behind the back of the program, like a CPI does.
+    ///
+    /// `change` 0 cuts the region down to its first `arg` bytes, 1 moves it `arg` bytes further
+    /// into its host memory and 2 makes it read-only. `route` is how the changed region gets into
+    /// the mapping: 0 for `replace_region`, 1 for `get_regions_mut` and `initialize`, 2 for a new
+    /// mapping (of the version at `sbpf_version` in `SBPFVersion::ALL`) in place of the old one.
+    SyscallChangeInputRegion,
+    fn rust(
+        context_object: &mut TestContextObject,
+        change: u64,
+        arg: u64,
+        route: u64,
+        sbpf_version: u64,
+        _arg5: u64,
+    ) -> Result<u64, Box<dyn std::error::Error>> {
+        use solana_sbpf::memory_region::MemoryMapping;
+        let mapping = &mut context_object.memory_mapping;
+        let (index, region) = mapping.find_region(ebpf::MM_INPUT_START).unwrap();
+        let mut region = region.clone();
+        let host = region.host_buffer();
+        // SAFETY: The host memory stays what the region had, or a part of it.
+        match change {
+            0 => unsafe { region.redirect(host.get(0..arg as usize).unwrap()) },
+            1 => unsafe { region.redirect(host.get(arg as usize..host.len()).unwrap()) },
+            2 => region.make_immutable(),
+            _ => unreachable!(),
+        }
+        match route {
+            0 => unsafe { mapping.replace_region(index, region) }?,
+            1 => {
+                unsafe {
+                    mapping.get_regions_mut()[index] = region;
+                }
+                mapping.initialize()?;
+            }
+            2 => {
+                let mut regions = mapping.get_regions().to_vec();
+                regions[index] = region;
+                *mapping = unsafe {
+                    MemoryMapping::from_regions(
+                        regions,
+                        &Config::default(),
+                        SBPFVersion::ALL[sbpf_version as usize],
+                    )
+                }?;
+            }
+            _ => unreachable!(),
+        }
+        Ok(0)
+    }
+);
+
+#[test]
+fn test_region_changed_after_being_cached() {
+    // The translations which the unaligned memory mapping caches (and which the parrot memory
+    // helpers look up on their own) hold the host address, the length and the writability of a
+    // region. Every access following a change of the region must go by the changed region,
+    // whichever way the change got into the mapping. V4 has the aligned memory mapping, which
+    // caches nothing.
+    const INPUT: [u8; 16] = [
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,
+        0x1f,
+    ];
+    const PRELUDE_COUNT: u64 = 10;
+    for version in [SBPFVersion::V0, SBPFVersion::V3, SBPFVersion::V4] {
+        let version_index = SBPFVersion::ALL.iter().position(|v| *v == version).unwrap();
+        let config = Config {
+            enabled_sbpf_versions: version..=version,
+            ..Config::default()
+        };
+        for (size, len) in [("b", 1usize), ("h", 2), ("w", 4), ("dw", 8)] {
+            // What the input is once the prelude below ran.
+            let mut cached = INPUT;
+            cached[8..8 + len].copy_from_slice(&0x55u64.to_le_bytes()[..len]);
+            let value_at = |offset: usize| {
+                let mut bytes = [0; 8];
+                bytes[..len].copy_from_slice(&cached[offset..offset + len]);
+                u64::from_le_bytes(bytes)
+            };
+            // The region name of the `AccessViolation` at `offset` into the input.
+            let violation = |access_type: AccessType, offset: u64, region_name: &'static str| {
+                Err((access_type, offset, region_name))
+            };
+            let load = |offset: usize| format!("ldx{size} r0, [r6+{offset}]");
+            let store_reg = |offset: usize| format!("stx{size} [r6+{offset}], r7");
+            let store_imm = |offset: usize| format!("st{size} [r6+{offset}], 0x66");
+            let (load_fault, store_fault) = (AccessType::Load, AccessType::Store);
+            // The change and its argument, the access, how many instructions of it execute
+            // (including the `exit`) and the result.
+            let mut cases = vec![
+                // Cut down to end right before the access.
+                (0, 8, load(8), 1, violation(load_fault, 8, "unallocated")),
+                (
+                    0,
+                    8,
+                    store_reg(8),
+                    1,
+                    violation(store_fault, 8, "unallocated"),
+                ),
+                (
+                    0,
+                    8,
+                    store_imm(8),
+                    1,
+                    violation(store_fault, 8, "unallocated"),
+                ),
+                (0, 8, load(8 - len), 2, Ok(value_at(8 - len))),
+                // Moved: the same guest addresses are other host addresses now.
+                (1, 4, load(0), 2, Ok(value_at(4))),
+                (1, 4, load(4), 2, Ok(value_at(8))),
+                (1, 4, store_reg(0) + "\n" + &load(0), 3, Ok(0x55)),
+                (1, 4, store_imm(4) + "\n" + &load(4), 3, Ok(0x66)),
+                (1, 4, load(12), 1, violation(load_fault, 12, "unallocated")),
+                (
+                    1,
+                    4,
+                    store_reg(12),
+                    1,
+                    violation(store_fault, 12, "unallocated"),
+                ),
+                // Read-only.
+                (2, 0, load(8), 2, Ok(0x55)),
+                (2, 0, store_reg(8), 1, violation(store_fault, 8, "input")),
+                (2, 0, store_imm(8), 1, violation(store_fault, 8, "input")),
+                // Likewise, once the load has put the read-only region into the cache.
+                (
+                    2,
+                    0,
+                    load(8) + "\n" + &store_reg(8),
+                    2,
+                    violation(store_fault, 8, "input"),
+                ),
+                (
+                    2,
+                    0,
+                    load(8) + "\n" + &store_imm(8),
+                    2,
+                    violation(store_fault, 8, "input"),
+                ),
+            ];
+            if len > 1 {
+                // Cut down to end in the middle of the access.
+                let end = 8 + len as u64 - 1;
+                cases.extend([
+                    (0, end, load(8), 1, violation(load_fault, 8, "input")),
+                    (0, end, store_reg(8), 1, violation(store_fault, 8, "input")),
+                    (0, end, store_imm(8), 1, violation(store_fault, 8, "input")),
+                ]);
+                // Likewise, once the byte load has put the shorter region into the cache.
+                let cache = "ldxb r0, [r6+8]\n".to_string();
+                cases.extend([
+                    (
+                        0,
+                        end,
+                        cache.clone() + &load(8),
+                        2,
+                        violation(load_fault, 8, "input"),
+                    ),
+                    (
+                        0,
+                        end,
+                        cache.clone() + &store_reg(8),
+                        2,
+                        violation(store_fault, 8, "input"),
+                    ),
+                    (
+                        0,
+                        end,
+                        cache.clone() + &store_imm(8),
+                        2,
+                        violation(store_fault, 8, "input"),
+                    ),
+                ]);
+            }
+            for (change, arg, access, count, expected) in cases {
+                for route in 0..3 {
+                    // The first load puts the region into the cache, where the accesses after it
+                    // find it.
+                    let source = format!(
+                        "
+                        mov64 r6, r1
+                        ldx{size} r7, [r6+0]
+                        stx{size} [r6+8], r7
+                        st{size} [r6+8], 0x55
+                        ldx{size} r7, [r6+8]
+                        mov64 r1, {change}
+                        mov64 r2, {arg}
+                        mov64 r3, {route}
+                        mov64 r4, {version_index}
+                        syscall change_input_region
+                        {access}
+                        exit"
+                    );
+                    let mut loader = BuiltinProgram::new_loader(config.clone());
+                    SyscallChangeInputRegion::register(&mut loader, "change_input_region").unwrap();
+                    #[allow(unused_mut)]
+                    let mut executable = assemble(&source, Arc::new(loader)).unwrap();
+                    let mut input = INPUT;
+                    let expected = match expected {
+                        Ok(value) => ProgramResult::Ok(value),
+                        Err((access_type, offset, region_name)) => {
+                            ProgramResult::Err(EbpfError::AccessViolation(
+                                access_type,
+                                ebpf::MM_INPUT_START + offset,
+                                len as u64,
+                                region_name,
+                            ))
+                        }
+                    };
+                    test_interpreter_and_jit!(
+                        executable,
+                        &raw mut input[..],
+                        TestContextObject::new(PRELUDE_COUNT + count),
+                        expected,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_access_violation_handler_changes_cached_region() {
+    use solana_sbpf::test_utils::run_program;
+    use std::{cell::RefCell, rc::Rc};
+
+    const HANDLER_COST: u64 = 10;
+    // The input region is read-only and in the cache of the unaligned memory mapping by the time
+    // the store to it invokes the handler, which redirects the region to a longer, writable copy
+    // with other contents (as a copy on write of account data does). Everything after that must
+    // access the copy.
+    let input = [0xAAu8; 8];
+    for version in [SBPFVersion::V0, SBPFVersion::V3, SBPFVersion::V4] {
+        let config = Config {
+            enabled_sbpf_versions: version..=version,
+            ..Config::default()
+        };
+        test_interpreter_and_jit_asm!(
+            "
+            ldxb r7, [r1+0]
+            stb [r1+1], 0x11
+            ldxb r0, [r1+0]
+            ldxb r2, [r1+1]
+            lsh64 r0, 8
+            or64 r0, r2
+            stxb [r1+2], r7
+            ldxb r2, [r1+2]
+            lsh64 r0, 8
+            or64 r0, r2
+            ldxb r2, [r1+15]
+            lsh64 r0, 8
+            or64 r0, r2
+            exit",
+            config,
+            &raw const input[..],
+            TestContextObject::new(14 + HANDLER_COST),
+            ProgramResult::Ok(0x5511AA77),
+            run => |executable, context_object, mut input_region, mode| {
+                let mut copy = vec![0x55u8; 16];
+                copy[15] = 0x77;
+                let copy = Rc::new(RefCell::new(copy));
+                input_region.access_violation_handler_payload = Some(0);
+                context_object.access_violation_handler =
+                    Some(Box::new(move |context_object, region, _, _, _, _| {
+                        context_object.consume(HANDLER_COST);
+                        // SAFETY: `copy` is kept alive by the handler for as long as the
+                        // mapping is.
+                        unsafe { region.redirect(&raw mut copy.borrow_mut()[..]) };
+                    }));
+                run_program(executable, context_object, vec![input_region], mode)
+            },
+        );
+    }
+}
+
 #[test]
 fn test_err_callx_oob_and_call_depth_exceeded() {
     for &sbpf_version in SBPFVersion::ALL {
@@ -5306,6 +6051,554 @@ fn test_fast_stack_store_at_max_depth() {
                     TestContextObject::new(count),
                     result(),
                 );
+            }
+        }
+    }
+}
+
+// Internal calls and exits, compared between all the execution modes.
+
+/// What every execution mode has to agree on.
+#[derive(Clone, Debug, PartialEq)]
+struct ModeOutcome {
+    result: String,
+    instruction_count: u64,
+    final_pc: u64,
+}
+
+/// Execute `executable` with a budget of `budget` instructions with the interpreter, the parrot
+/// JIT and the parrot interpreter (and the other JIT, where the program passes verification),
+/// asserting that they all agree with the interpreter. Returns the outcome.
+fn run_in_every_mode(executable: &Executable<TestContextObject>, budget: u64) -> ModeOutcome {
+    use solana_sbpf::{test_utils::run_program, vm::ExecutionMode};
+    let verified = executable.verify::<RequisiteVerifier>().is_ok();
+    let mut outcomes = Vec::new();
+    for name in ["interpreter", "jit", "parrot jit", "parrot interpreter"] {
+        let mut mode = match name {
+            "interpreter" => ExecutionMode::Interpreted,
+            "jit" if !verified => continue,
+            "jit" => {
+                executable.jit_compile().unwrap();
+                ExecutionMode::Jit
+            }
+            "parrot jit" => {
+                executable.parrot_compile().unwrap();
+                ExecutionMode::Jit
+            }
+            _ => ExecutionMode::ParrotInterpreted,
+        };
+        let mut context_object = TestContextObject::new(budget);
+        let outcome = run_program(
+            executable,
+            &mut context_object,
+            vec![MemoryRegion::new_empty(ebpf::MM_INPUT_START)],
+            &mut mode,
+        );
+        outcomes.push((
+            name,
+            ModeOutcome {
+                result: format!("{:?}", outcome.result),
+                instruction_count: outcome.instruction_count,
+                final_pc: outcome.final_pc,
+            },
+            outcome.register_trace,
+        ));
+    }
+    let (_, expected, expected_trace) = &outcomes[0];
+    for (name, outcome, trace) in &outcomes[1..] {
+        assert_eq!(
+            outcome, expected,
+            "{name} diverged with a budget of {budget}"
+        );
+        assert!(
+            compare_register_trace(expected_trace, trace),
+            "register trace of {} diverged with a budget of {}",
+            name,
+            budget
+        );
+    }
+    expected.clone()
+}
+
+/// [`run_in_every_mode`] with every budget up to the one that the program completes with.
+///
+/// Returns the outcome of the complete execution, and asserts that all the shorter ones run out
+/// of budget.
+fn run_with_every_budget(executable: &Executable<TestContextObject>) -> ModeOutcome {
+    let complete = run_in_every_mode(executable, 1 << 20);
+    let exceeded = format!(
+        "{:?}",
+        ProgramResult::Err(EbpfError::ExceededMaxInstructions)
+    );
+    assert_ne!(complete.result, exceeded);
+    for budget in 0..complete.instruction_count {
+        let outcome = run_in_every_mode(executable, budget);
+        assert_eq!(outcome.result, exceeded, "with a budget of {budget}");
+        assert_eq!(outcome.instruction_count, budget);
+    }
+    for budget in [complete.instruction_count, complete.instruction_count + 1] {
+        assert_eq!(run_in_every_mode(executable, budget), complete);
+    }
+    complete
+}
+
+/// The configurations to test the calls of `sbpf_version` with: the default one, and one where
+/// the JITs pad every instruction they can.
+fn call_test_configs(sbpf_version: SBPFVersion, max_call_depth: usize) -> [Config; 2] {
+    let config = Config {
+        enabled_sbpf_versions: sbpf_version..=sbpf_version,
+        max_call_depth,
+        ..Config::default()
+    };
+    let padded = Config {
+        noop_instruction_rate: 1,
+        instruction_meter_checkpoint_distance: 1,
+        ..config.clone()
+    };
+    [config, padded]
+}
+
+fn err(error: EbpfError) -> String {
+    format!("{:?}", ProgramResult::Err(error))
+}
+
+fn ok(value: u64) -> String {
+    format!("{:?}", ProgramResult::Ok(value))
+}
+
+/// Descends through `nested` levels of calls of `function_foo`, twice over, counting the calls in
+/// `r0`. `call` is what `function_foo` calls itself with.
+fn descend_twice(nested: usize, call: &str) -> String {
+    format!(
+        "
+        mov64 r8, 0x1
+        lsh64 r8, 0x20
+        or64 r8, 0x58
+        mov64 r0, 0
+        mov64 r6, {nested}
+        jeq r6, 0, +1
+        call function_foo
+        mov64 r6, {nested}
+        jeq r6, 0, +1
+        call function_foo
+        exit
+        function_foo:
+        add64 r0, 1
+        add64 r6, -1
+        jeq r6, 0, last
+        {call}
+        last:
+        exit"
+    )
+}
+
+#[test]
+fn test_call_depth_limit_is_exact() {
+    // The ways for `function_foo` of `descend_twice` to call itself, and the offset of the pc of
+    // the first of the calls from `function_foo` when all of them are the same instruction.
+    let calls = [
+        ("call function_foo", Some(3)),
+        ("callx r8", Some(3)),
+        // Alternating between the two kinds of calls.
+        (
+            "mov64 r7, r6
+            and64 r7, 1
+            jeq r7, 0, +2
+            call function_foo
+            exit
+            callx r8",
+            None,
+        ),
+        // Every fourth call is the other kind.
+        (
+            "mov64 r7, r6
+            and64 r7, 3
+            jeq r7, 0, +2
+            callx r8
+            exit
+            call function_foo",
+            None,
+        ),
+    ];
+    let default_depth = Config::default().max_call_depth;
+    for &sbpf_version in SBPFVersion::ALL {
+        for max_call_depth in [1, 2, 3, 9, 17, default_depth] {
+            for config in call_test_configs(sbpf_version, max_call_depth) {
+                let loader = Arc::new(BuiltinProgram::new_loader(config));
+                for (call, call_pc) in calls {
+                    // As deep as the limit lets the calls go.
+                    let nested = max_call_depth - 1;
+                    let executable =
+                        assemble(&descend_twice(nested, call), loader.clone()).unwrap();
+                    let outcome = run_in_every_mode(&executable, 1 << 20);
+                    assert_eq!(outcome.result, ok(2 * nested as u64));
+                    // And one level past it.
+                    let nested = max_call_depth;
+                    let executable =
+                        assemble(&descend_twice(nested, call), loader.clone()).unwrap();
+                    let outcome = run_in_every_mode(&executable, 1 << 20);
+                    assert_eq!(outcome.result, err(EbpfError::CallDepthExceeded));
+                    if max_call_depth == 1 {
+                        assert_eq!(outcome.final_pc, 6);
+                    } else if let Some(call_pc) = call_pc {
+                        assert_eq!(outcome.final_pc, 11 + call_pc);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_call_and_exit_with_every_budget() {
+    // The budget runs out at every instruction in turn, among them the calls, the first
+    // instructions of the callees, and the exits.
+    for &sbpf_version in SBPFVersion::ALL {
+        for config in call_test_configs(sbpf_version, 3) {
+            let mut loader = BuiltinProgram::new_loader(config);
+            test_syscall_asm!(register, loader, "bpf_gather_bytes" => test_syscalls::SyscallGatherBytes);
+            let loader = Arc::new(loader);
+            for (source, expected) in [
+                // Exit at depth 0.
+                ("exit", 0),
+                (
+                    "
+                    mov64 r0, 5
+                    exit",
+                    5,
+                ),
+                // A leaf function.
+                (
+                    "
+                    mov64 r0, 1
+                    call function_foo
+                    add64 r0, 2
+                    exit
+                    function_foo:
+                    add64 r0, 4
+                    exit",
+                    7,
+                ),
+                // Two calls in a row, the callee being nothing but an exit.
+                (
+                    "
+                    mov64 r0, 3
+                    call function_foo
+                    call function_foo
+                    exit
+                    function_foo:
+                    exit",
+                    3,
+                ),
+                // Nested calls of both kinds.
+                (
+                    "
+                    mov64 r8, 0x1
+                    lsh64 r8, 0x20
+                    or64 r8, 0x58
+                    mov64 r0, 1
+                    call function_foo
+                    add64 r0, 2
+                    exit
+                    function_foo:
+                    add64 r0, 4
+                    callx r8
+                    add64 r0, 8
+                    exit
+                    function_bar:
+                    add64 r0, 16
+                    exit",
+                    31,
+                ),
+                // A syscall in a nested callee.
+                (
+                    "
+                    mov64 r6, 0x100
+                    call function_foo
+                    add64 r0, r6
+                    exit
+                    function_foo:
+                    mov64 r7, 0x200
+                    call function_bar
+                    add64 r0, r7
+                    exit
+                    function_bar:
+                    mov64 r1, 0
+                    mov64 r2, 0
+                    mov64 r3, 0
+                    mov64 r4, 0
+                    mov64 r5, 1
+                    syscall bpf_gather_bytes
+                    exit",
+                    0x301,
+                ),
+            ] {
+                let executable = assemble(source, loader.clone()).unwrap();
+                let outcome = run_with_every_budget(&executable);
+                assert_eq!(outcome.result, ok(expected), "{sbpf_version:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_call_preserves_registers_and_stack_frames() {
+    for &sbpf_version in SBPFVersion::ALL {
+        // The versions with dynamic stack frames have the functions move `r10` themselves, and
+        // have the caller get its own back when the callee exits.
+        let (prologue, slot) = if sbpf_version.manual_stack_frame_bump() {
+            ("add64 r10, -64", "r10+8")
+        } else {
+            ("", "r10-8")
+        };
+        for config in call_test_configs(sbpf_version, 3) {
+            let loader = Arc::new(BuiltinProgram::new_loader(config));
+            for call in ["call function_bar", "callx r1"] {
+                let source = format!(
+                    "
+                    {prologue}
+                    mov64 r6, 0x6
+                    mov64 r7, 0x70
+                    mov64 r8, 0x800
+                    mov64 r9, 0x9000
+                    mov64 r1, 0xa0000
+                    stxdw [{slot}], r1
+                    call function_foo
+                    ldxdw r1, [{slot}]
+                    add64 r0, r1
+                    add64 r0, r6
+                    add64 r0, r7
+                    add64 r0, r8
+                    add64 r0, r9
+                    exit
+                    function_foo:
+                    {prologue}
+                    mov64 r6, 0x1
+                    mov64 r7, 0x1
+                    mov64 r8, 0x1
+                    mov64 r9, 0x1
+                    mov64 r1, 0x1
+                    stxdw [{slot}], r1
+                    mov64 r1, 0x1
+                    lsh64 r1, 0x20
+                    or64 r1, function_bar_address
+                    {call}
+                    ldxdw r1, [{slot}]
+                    add64 r0, r1
+                    add64 r0, r6
+                    add64 r0, r7
+                    add64 r0, r8
+                    add64 r0, r9
+                    lsh64 r0, 24
+                    exit
+                    function_bar:
+                    {prologue}
+                    mov64 r6, 0x2
+                    mov64 r7, 0x2
+                    mov64 r8, 0x2
+                    mov64 r9, 0x2
+                    mov64 r0, 0x2
+                    stxdw [{slot}], r0
+                    mov64 r0, 0
+                    exit"
+                );
+                let prologue_len = prologue.lines().count() as u64;
+                let function_bar_pc = 31 + 2 * prologue_len;
+                let source =
+                    source.replace("function_bar_address", &(8 * function_bar_pc).to_string());
+                let executable = assemble(&source, loader.clone()).unwrap();
+                let outcome = run_with_every_budget(&executable);
+                assert_eq!(outcome.result, ok(0x5000000 + 0xa9876), "{sbpf_version:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_err_in_nested_callee() {
+    for &sbpf_version in SBPFVersion::ALL {
+        for config in call_test_configs(sbpf_version, 3) {
+            let mut loader = BuiltinProgram::new_loader(config);
+            test_syscall_asm!(register, loader, "bpf_syscall_string" => test_syscalls::SyscallString);
+            let loader = Arc::new(loader);
+            for (fault, pc) in [
+                // A memory access that faults.
+                ("ldxb r0, [r1+3]", 8),
+                // A syscall that fails.
+                ("syscall bpf_syscall_string", 8),
+                // A call past the depth limit.
+                ("call function_bar", 8),
+            ] {
+                let source = format!(
+                    "
+                    mov64 r6, 1
+                    call function_foo
+                    exit
+                    function_foo:
+                    mov64 r7, 2
+                    call function_bar
+                    exit
+                    function_bar:
+                    mov64 r1, 0x7fffffff
+                    mov64 r2, 1
+                    {fault}
+                    exit"
+                );
+                let executable = assemble(&source, loader.clone()).unwrap();
+                let outcome = run_with_every_budget(&executable);
+                assert!(
+                    outcome.result.starts_with("Err("),
+                    "{:?} {} {}",
+                    sbpf_version,
+                    fault,
+                    outcome.result
+                );
+                assert_eq!(outcome.final_pc, pc, "{sbpf_version:?} {fault}");
+                assert_eq!(outcome.instruction_count, 7, "{sbpf_version:?} {fault}");
+            }
+        }
+    }
+}
+
+/// `call` of the BPF function `imm` instructions from the next one.
+fn call_imm_insn(imm: i32) -> [u8; 8] {
+    let mut insn = [0x85, 0x10, 0, 0, 0, 0, 0, 0];
+    LittleEndian::write_i32(&mut insn[4..], imm);
+    insn
+}
+
+#[test]
+fn test_call_imm_static_targets() {
+    const EXIT: [u8; 8] = [0x95, 0, 0, 0, 0, 0, 0, 0];
+    const MOV_R0_1: [u8; 8] = [0xb7, 0x00, 0, 0, 1, 0, 0, 0];
+    const ADD_R0_2: [u8; 8] = [0x07, 0x00, 0, 0, 2, 0, 0, 0];
+    // `lddw r0, 0x400000008`, the second half is the more significant half of the immediate.
+    const LDDW: [[u8; 8]; 2] = [[0x18, 0x00, 0, 0, 8, 0, 0, 0], [0, 0, 0, 0, 4, 0, 0, 0]];
+    // `jne r1, r1, +0`, never taken.
+    const JNE_R1_R1: [u8; 8] = [0x5d, 0x11, 0, 0, 0, 0, 0, 0];
+    const JA_2: [u8; 8] = [0x05, 0x00, 2, 0, 0, 0, 0, 0];
+    let unsupported = err(EbpfError::UnsupportedInstruction);
+    let too_deep = err(EbpfError::CallDepthExceeded);
+    for &sbpf_version in SBPFVersion::ALL.iter().filter(|v| v.static_syscalls()) {
+        for max_call_depth in [1, 2, Config::default().max_call_depth] {
+            for config in call_test_configs(sbpf_version, max_call_depth) {
+                let loader = Arc::new(BuiltinProgram::new_loader(config));
+                let run = |program: &[[u8; 8]]| {
+                    let executable = Executable::<TestContextObject>::from_text_bytes(
+                        &program.concat(),
+                        loader.clone(),
+                        sbpf_version,
+                        FunctionRegistry::default(),
+                    )
+                    .unwrap();
+                    run_with_every_budget(&executable)
+                };
+                // Targets outside of the text section fail at the call, which takes precedence
+                // over the depth limit.
+                for imm in [1, 2, 0x1000_0000, i32::MAX, -4, -5, -0x1000_0000, i32::MIN] {
+                    let outcome = run(&[MOV_R0_1, call_imm_insn(imm), EXIT]);
+                    assert_eq!(outcome.result, unsupported, "{imm}");
+                    assert_eq!(
+                        (outcome.final_pc, outcome.instruction_count),
+                        (1, 2),
+                        "{imm}"
+                    );
+                }
+                // The first and the last instructions are valid targets.
+                let depth_limited = |outcome: ModeOutcome, expected: u64, pc: u64, count: u64| {
+                    if max_call_depth == 1 {
+                        assert_eq!(outcome.result, too_deep);
+                        assert_eq!((outcome.final_pc, outcome.instruction_count), (pc, count));
+                    } else {
+                        assert_eq!(outcome.result, ok(expected));
+                    }
+                };
+                let outcome = run(&[MOV_R0_1, call_imm_insn(0), EXIT]);
+                depth_limited(outcome, 1, 1, 2);
+                let outcome = run(&[JA_2, ADD_R0_2, EXIT, call_imm_insn(-3), EXIT]);
+                depth_limited(outcome, 2, 3, 2);
+                let outcome = run(&[JA_2, ADD_R0_2, EXIT, MOV_R0_1, call_imm_insn(-5), EXIT]);
+                assert_eq!(outcome.result, too_deep);
+                // The second half of an `lddw` is a target within the text section, so the depth
+                // limit takes precedence, and then it fails as the instruction of the callee.
+                for (program, call_pc, target_pc) in [
+                    // Ahead of the call.
+                    (&[call_imm_insn(2), EXIT, LDDW[0], LDDW[1], EXIT][..], 0, 3),
+                    // Behind the call.
+                    (&[JA_2, LDDW[0], LDDW[1], call_imm_insn(-2), EXIT][..], 3, 2),
+                ] {
+                    let outcome = run(program);
+                    let count = if call_pc == 0 { 1 } else { 2 };
+                    if max_call_depth == 1 {
+                        assert_eq!(outcome.result, too_deep);
+                        assert_eq!(
+                            (outcome.final_pc, outcome.instruction_count),
+                            (call_pc, count)
+                        );
+                    } else {
+                        assert_eq!(outcome.result, unsupported);
+                        assert_eq!(
+                            (outcome.final_pc, outcome.instruction_count),
+                            (target_pc, count + 1)
+                        );
+                    }
+                }
+                // The instructions around an `lddw` are valid targets, as is one following an
+                // instruction that the JIT generates no code for.
+                let outcome = run(&[call_imm_insn(3), EXIT, LDDW[0], LDDW[1], ADD_R0_2, EXIT]);
+                depth_limited(outcome, 2, 0, 1);
+                let outcome = run(&[call_imm_insn(1), EXIT, LDDW[0], LDDW[1], ADD_R0_2, EXIT]);
+                depth_limited(outcome, 0x400000008 + 2, 0, 1);
+                let outcome = run(&[JA_2, LDDW[0], LDDW[1], call_imm_insn(-3), EXIT]);
+                assert_eq!(outcome.result, too_deep);
+                let outcome = run(&[call_imm_insn(2), EXIT, JNE_R1_R1, ADD_R0_2, EXIT]);
+                depth_limited(outcome, 2, 0, 1);
+                let outcome = run(&[call_imm_insn(1), EXIT, JNE_R1_R1, ADD_R0_2, EXIT]);
+                depth_limited(outcome, 2, 0, 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn test_fast_stack_access_at_every_depth() {
+    // The fast stack accesses change how they check the bounds at some depth of calls, which the
+    // accesses at the far ends of the reach of `r10` in every frame tell apart.
+    for config in fast_stack_configs() {
+        let loader = Arc::new(BuiltinProgram::new_loader(config.clone()));
+        for nested in 0..config.max_call_depth {
+            for call in ["call function_foo", "callx r8"] {
+                for access in [
+                    "ldxb r0, [r10+0x7fff]",
+                    "ldxdw r0, [r10+0x7ff8]",
+                    "ldxdw r0, [r10+0x7000]",
+                    "stxb [r10+0x7fff], r6",
+                    "stxdw [r10+0x7ff8], r6",
+                    "ldxb r0, [r10-0x8000]",
+                    "stxdw [r10-0x8000], r6",
+                ] {
+                    let source = format!(
+                        "
+                        mov64 r8, 0x1
+                        lsh64 r8, 0x20
+                        or64 r8, 0x40
+                        mov64 r0, 0
+                        mov64 r6, {nested}
+                        jeq r6, 0, last
+                        call function_foo
+                        exit
+                        function_foo:
+                        add64 r6, -1
+                        jeq r6, 0, last
+                        {call}
+                        exit
+                        last:
+                        {access}
+                        exit"
+                    );
+                    let executable = assemble(&source, loader.clone()).unwrap();
+                    run_in_every_mode(&executable, 1 << 20);
+                }
             }
         }
     }

@@ -30,9 +30,10 @@
 
 use crate::{
     aviary::condor::{
-        emit_function, fn_param_regs, invoke_condor_entry, is_cond_jmp, is_load_op, is_store_op,
-        run_cmd_with_timeout, CondorCompiled, CondorCtx, CondorSlot, LiftStats, ProgramSnapshot,
-        COMPILE_TIMEOUT_MS, CONDOR_MAX_REGIONS, CONDOR_TLB_ENTRIES, EXIT_CALL_OUTSIDE_TEXT,
+        emit_cache_probe_miss_helpers, emit_condor_ctx_type_ir, emit_direct_syscall_helper,
+        emit_function, fn_param_regs, invoke_condor_entry, invoke_condor_entry_verified,
+        is_cond_jmp, is_load_op, is_store_op, run_cmd_with_timeout, CachePadded, CondorCompiled, CondorCtx, CondorSlot, LiftStats,
+        ProgramSnapshot, COMPILE_TIMEOUT_MS, CONDOR_MAX_REGIONS, EXIT_CALL_OUTSIDE_TEXT,
         EXIT_EXCEEDED_MAX_INSNS, TELEMETRY_ENABLED,
     },
     ebpf,
@@ -61,10 +62,10 @@ pub const MAX_PERMITTED_DATA_INCREASE: u64 = 10_240;
 pub const NON_DUP_MARKER: u8 = 0xFF;
 
 static PEREGRINE_ENABLED: AtomicBool = AtomicBool::new(false);
-static PEREGRINE_PROG_CU: AtomicU64 = AtomicU64::new(8_000_000);
+static PEREGRINE_PROG_CU: AtomicU64 = AtomicU64::new(6_000_000);
 static PEREGRINE_CAND_CU: AtomicU64 = AtomicU64::new(2_000_000);
 static PEREGRINE_CAND_CALLS: AtomicU64 = AtomicU64::new(24);
-static PEREGRINE_MAX_SPECS: AtomicU64 = AtomicU64::new(4);
+static PEREGRINE_MAX_SPECS: AtomicU64 = AtomicU64::new(12);
 static PEREGRINE_SAMPLE_CALLS: AtomicU64 = AtomicU64::new(8);
 
 pub fn set_enabled(enabled: bool) {
@@ -220,21 +221,8 @@ fn verify_stack_for_peregrine<C: ContextObject>(
     }
     let stack_needed = (config.max_call_depth as u64) * stack_frame_size;
     let regions = vm.memory().get_regions();
-    // O(1) fast path: in Agave's memory layout, bucket 2 (stack) is always at `regions[2]`.
-    if let Some(r) = regions.get(2) {
-        let rlen = r.len();
-        if rlen > 0 {
-            let range = r.vm_addr_range();
-            if range.start == ebpf::MM_STACK_START
-                && (range.end.saturating_sub(1) >> 32) == 2
-                && (rlen as u64) >= stack_needed
-                && matches!(r.host_buffer(), HostBuffer::Mutable(_))
-            {
-                return true;
-            }
-        }
-    }
-    for r in regions {
+    // O(1) fast path: check the first 4 regions (bucket 2 stack is at index 1 in V0..V2 or 2 in V3).
+    for r in &regions[..regions.len().min(4)] {
         let rlen = r.len();
         if rlen == 0 {
             continue;
@@ -243,6 +231,16 @@ fn verify_stack_for_peregrine<C: ContextObject>(
         if range.start == ebpf::MM_STACK_START
             && (range.end.saturating_sub(1) >> 32) == 2
             && (rlen as u64) >= stack_needed
+            && matches!(r.host_buffer(), HostBuffer::Mutable(_))
+        {
+            return true;
+        }
+    }
+    if let Some((_, r)) = vm.memory().find_region(ebpf::MM_STACK_START) {
+        let range = r.vm_addr_range();
+        if range.start == ebpf::MM_STACK_START
+            && (range.end.saturating_sub(1) >> 32) == 2
+            && (r.len() as u64) >= stack_needed
             && matches!(r.host_buffer(), HostBuffer::Mutable(_))
         {
             return true;
@@ -261,39 +259,47 @@ pub fn fast_extract_disc_from_vm<C: ContextObject>(vm: &mut EbpfVm<'_, C>) -> Op
     }
     let r2 = vm.registers[2];
     if (r2 >> 32) == 4 && r2 >= ebpf::MM_INPUT_START + 8 {
-        let regions = vm.memory().get_regions();
-        // In Agave's direct-mapped serializer, `ix_data_len` sits at `r2 - 8` and `ix_data` at `r2`
-        // inside the last bucket-4 region (or any bucket-4 region containing `[r2 - 8, r2]`).
-        for r in regions.iter().rev() {
+        let mem = vm.memory();
+        let regions = mem.get_regions();
+        // O(1) fast path: check `regions.last()` first (the trailing ix_data region in Agave
+        // direct-mapped serialization), then fall back to O(1) `RegionIndex::find_region(r2 - 8)`.
+        let candidate = regions
+            .last()
+            .filter(|r| {
+                let range = r.vm_addr_range();
+                r.len() > 0 && r2 >= range.start.saturating_add(8) && r2 <= range.end
+            })
+            .or_else(|| {
+                mem.find_region(r2 - 8).map(|(_, r)| r).filter(|r| {
+                    let range = r.vm_addr_range();
+                    r.len() > 0 && r2 >= range.start.saturating_add(8) && r2 <= range.end
+                })
+            });
+        if let Some(r) = candidate {
             let rlen = r.len();
-            if rlen == 0 {
-                continue;
-            }
             let range = r.vm_addr_range();
-            if r2 >= range.start.saturating_add(8) && r2 <= range.end {
-                let ptr = match r.host_buffer() {
-                    HostBuffer::Mutable(p) => p.cast::<u8>() as *const u8,
-                    HostBuffer::Immutable(p) => p.cast::<u8>(),
-                };
-                let buf = unsafe { std::slice::from_raw_parts(ptr, rlen) };
-                let ix_off = (r2 - range.start) as usize;
-                let ix_len_off = ix_off - 8;
-                let ix_data_len_u64 = read_u64_le(buf, ix_len_off);
-                if ix_data_len_u64 > (rlen - ix_off) as u64 {
-                    return None;
-                }
-                let ix_data_len = ix_data_len_u64 as usize;
-                let mut disc8 = [0u8; 8];
-                let copy_n = ix_data_len.min(8);
-                disc8[..copy_n].copy_from_slice(&buf[ix_off..ix_off + copy_n]);
-                return Some(FastDisc {
-                    num_accounts: 0,
-                    ix_len_off: (r2 - 8 - ebpf::MM_INPUT_START) as u32,
-                    ix_data_off: (r2 - ebpf::MM_INPUT_START) as u32,
-                    ix_data_len: ix_data_len as u32,
-                    disc8,
-                });
+            let ptr = match r.host_buffer() {
+                HostBuffer::Mutable(p) => p.cast::<u8>() as *const u8,
+                HostBuffer::Immutable(p) => p.cast::<u8>(),
+            };
+            let buf = unsafe { std::slice::from_raw_parts(ptr, rlen) };
+            let ix_off = (r2 - range.start) as usize;
+            let ix_len_off = ix_off - 8;
+            let ix_data_len_u64 = read_u64_le(buf, ix_len_off);
+            if ix_data_len_u64 > (rlen - ix_off) as u64 {
+                return None;
             }
+            let ix_data_len = ix_data_len_u64 as usize;
+            let mut disc8 = [0u8; 8];
+            let copy_n = ix_data_len.min(8);
+            disc8[..copy_n].copy_from_slice(&buf[ix_off..ix_off + copy_n]);
+            return Some(FastDisc {
+                num_accounts: 0,
+                ix_len_off: (r2 - 8 - ebpf::MM_INPUT_START) as u32,
+                ix_data_off: (r2 - ebpf::MM_INPUT_START) as u32,
+                ix_data_len: ix_data_len as u32,
+                disc8,
+            });
         }
     }
     single_input_region_slice(vm).and_then(fast_extract_disc)
@@ -877,8 +883,42 @@ impl PeregrineEmitCtx {
     }
 
     /// If PGO observed this load PC accessing exclusively one fast VM bucket, return
-    /// `(bucket, scope_id, noalias_id, is_invariant, is_v0_gapped_stk)`.
+    /// `(bucket, scope_id, noalias_id, is_invariant, is_v0_gapped_stk, use_const_start)`.
+    /// In direct-mapped mode (`!self.allow_input_mono`), hot bucket-4 loads use the dynamic MRU
+    /// `ctx.regions[4]` descriptor (`use_const_start = false`) with inline `!alias.scope !14`!
     pub fn monomorphic_load_spec(
+        &self,
+        pc: usize,
+        fn_is_large: bool,
+    ) -> Option<(u64, usize, usize, bool, bool, bool)> {
+        if !mono_mem_enabled() {
+            return None;
+        }
+        let &(mask, cnt) = self.mem_buckets.get(&pc)?;
+        match mask {
+            BUCKET_INP if self.allow_input_mono => Some((4, 14, 24, false, false, true)),
+            BUCKET_HEAP if !fn_is_large || cnt >= 2 => Some((3, 13, 23, false, false, true)),
+            BUCKET_RO if !fn_is_large || cnt >= 2 => {
+                Some((self.ro_bucket, 11, 21, true, false, false))
+            }
+            BUCKET_STK => {
+                if self.has_v0_stack_gaps && !inline_v0_stk_enabled() {
+                    None
+                } else if self.has_v0_stack_gaps && fn_is_large && cnt < 4 {
+                    None
+                } else if !self.has_v0_stack_gaps && fn_is_large && cnt < 2 {
+                    None
+                } else {
+                    Some((2, 12, 22, false, self.has_v0_stack_gaps, true))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// If PGO observed this store PC accessing exclusively one writable VM bucket, return
+    /// `(bucket, scope_id, noalias_id, is_v0_gapped_stk, use_const_start)`.
+    pub fn monomorphic_store_spec(
         &self,
         pc: usize,
         fn_is_large: bool,
@@ -888,9 +928,8 @@ impl PeregrineEmitCtx {
         }
         let &(mask, cnt) = self.mem_buckets.get(&pc)?;
         match mask {
-            BUCKET_INP if self.allow_input_mono => Some((4, 14, 24, false, false)),
-            BUCKET_HEAP if !fn_is_large || cnt >= 2 => Some((3, 13, 23, false, false)),
-            BUCKET_RO if !fn_is_large || cnt >= 2 => Some((self.ro_bucket, 11, 21, true, false)),
+            BUCKET_INP if self.allow_input_mono => Some((4, 14, 24, false, true)),
+            BUCKET_HEAP if !fn_is_large || cnt >= 2 => Some((3, 13, 23, false, true)),
             BUCKET_STK => {
                 if self.has_v0_stack_gaps && !inline_v0_stk_enabled() {
                     None
@@ -899,40 +938,23 @@ impl PeregrineEmitCtx {
                 } else if !self.has_v0_stack_gaps && fn_is_large && cnt < 2 {
                     None
                 } else {
-                    Some((2, 12, 22, false, self.has_v0_stack_gaps))
+                    Some((2, 12, 22, self.has_v0_stack_gaps, true))
                 }
             }
             _ => None,
         }
     }
 
-    /// If PGO observed this store PC accessing exclusively one writable VM bucket, return
-    /// `(bucket, scope_id, noalias_id, is_v0_gapped_stk)`.
-    pub fn monomorphic_store_spec(
-        &self,
-        pc: usize,
-        fn_is_large: bool,
-    ) -> Option<(u64, usize, usize, bool)> {
-        if !mono_mem_enabled() {
-            return None;
-        }
-        let &(mask, cnt) = self.mem_buckets.get(&pc)?;
-        match mask {
-            BUCKET_INP if self.allow_input_mono => Some((4, 14, 24, false)),
-            BUCKET_HEAP if !fn_is_large || cnt >= 2 => Some((3, 13, 23, false)),
-            BUCKET_STK => {
-                if self.has_v0_stack_gaps && !inline_v0_stk_enabled() {
-                    None
-                } else if self.has_v0_stack_gaps && fn_is_large && cnt < 4 {
-                    None
-                } else if !self.has_v0_stack_gaps && fn_is_large && cnt < 2 {
-                    None
-                } else {
-                    Some((2, 12, 22, self.has_v0_stack_gaps))
-                }
-            }
-            _ => None,
-        }
+    /// True when this load/store PC was observed accessing exclusively multi-region direct-mapped
+    /// bucket-4 accounts (`!self.allow_input_mono`), so calling `@condor_load_miss_*` /
+    /// `@condor_store_miss_*` directly skips the guaranteed-miss `ctx.regions[4]` check.
+    #[inline(always)]
+    pub fn is_direct_mapped_input_op(&self, pc: usize) -> bool {
+        !self.allow_input_mono
+            && self
+                .mem_buckets
+                .get(&pc)
+                .is_some_and(|&(mask, _)| mask == BUCKET_INP)
     }
 
     pub fn try_const_rodata_load(&self, addr: u64, width: u8) -> Option<u64> {
@@ -991,11 +1013,13 @@ pub struct PeregrineCompiled {
     pub total_fns_count: usize,
     pub compile_ms: f64,
     pub text_bytes: usize,
-    hits: AtomicU64,
-    hit_cu: AtomicU64,
+    pub(crate) budget_counted: bool,
     lib_handle: *mut c_void,
     entry_fn: extern "C" fn(*mut CondorCtx, u64, u64, u64, u64, u64) -> i32,
     temp_dir: PathBuf,
+    /// Cache-line-isolated telemetry atomics so periodic 64-hit flushes never invalidate
+    /// the read-mostly `guard` / `entry_fn` cache lines across validator cores.
+    hit_stats: CachePadded<(AtomicU64, AtomicU64)>,
 }
 
 unsafe impl Send for PeregrineCompiled {}
@@ -1003,6 +1027,9 @@ unsafe impl Sync for PeregrineCompiled {}
 
 impl Drop for PeregrineCompiled {
     fn drop(&mut self) {
+        if self.budget_counted {
+            super::record_code_bytes_freed(self.text_bytes);
+        }
         if !self.lib_handle.is_null() {
             unsafe {
                 libc::dlclose(self.lib_handle);
@@ -1052,105 +1079,18 @@ fn emit_peregrine_preamble(
 
     // Note: field 3 of %CondorRegion is `ptr` directly (same 8-byte layout as u64, zero inttoptr!)
     let _ = writeln!(ir, "%CondorRegion = type {{ i64, i64, i64, ptr }}");
-    let _ = writeln!(
-        ir,
-        "%CondorCtx = type {{ [8 x %CondorRegion], [8 x %CondorRegion], i64, i64, i32, i32, i64, i64, i64, i64, i64, ptr, ptr, ptr, ptr, [5 x i64], [5 x i64], ptr, ptr }}"
-    );
+    emit_condor_ctx_type_ir(ir);
     let _ = writeln!(ir, "%FnRet = type {{ i64, i64, i32 }}\n");
 
     let _ = writeln!(ir, "declare void @llvm.assume(i1)");
     let _ = writeln!(ir, "declare i16 @llvm.bswap.i16(i16)");
     let _ = writeln!(ir, "declare i32 @llvm.bswap.i32(i32)");
     let _ = writeln!(ir, "declare i64 @llvm.bswap.i64(i64)");
-    let _ = writeln!(ir, "declare i64 @llvm.usub.sat.i64(i64, i64)\n");
+    let _ = writeln!(ir, "declare i64 @llvm.usub.sat.i64(i64, i64)");
+    let _ = writeln!(ir, "declare void @llvm.lifetime.start.p0(i64 immarg, ptr nocapture)");
+    let _ = writeln!(ir, "declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture)\n");
 
-    // Cold out-of-line miss helpers (TLB + Rust slow trampoline, general aliasing = 100% sound)
-    for (w, lty) in [(1u8, "i8"), (2, "i16"), (4, "i32"), (8, "i64")] {
-        let _ = writeln!(
-            ir,
-            "define internal fastcc {{ i64, i32 }} @condor_load_miss_{}(ptr noalias nocapture %ctx, i64 %vaddr, i64 %cu_rem) noinline cold {{",
-            w
-        );
-        let _ = writeln!(ir, "entry:");
-        let _ = writeln!(ir, "  %tsh = lshr i64 %vaddr, 13");
-        let _ = writeln!(ir, "  %tidx = and i64 %tsh, {}", CONDOR_TLB_ENTRIES - 1);
-        let _ = writeln!(ir, "  %tp = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 1, i64 %tidx");
-        let _ = writeln!(ir, "  %tvs = load i64, ptr %tp, align 8");
-        let _ = writeln!(ir, "  %p_tlr = getelementptr inbounds %CondorRegion, ptr %tp, i32 0, i32 1");
-        let _ = writeln!(ir, "  %tlr = load i64, ptr %p_tlr, align 8");
-        let _ = writeln!(ir, "  %toff = sub i64 %vaddr, %tvs");
-        if w == 1 {
-            let _ = writeln!(ir, "  %tok = icmp ult i64 %toff, %tlr");
-        } else {
-            let _ = writeln!(ir, "  %tlim = call i64 @llvm.usub.sat.i64(i64 %tlr, i64 {})", w - 1);
-            let _ = writeln!(ir, "  %tok = icmp ult i64 %toff, %tlim");
-        }
-        let _ = writeln!(ir, "  br i1 %tok, label %tlb_hit, label %slow, !prof !1");
-        let _ = writeln!(ir, "tlb_hit:");
-        let _ = writeln!(ir, "  %p_tha = getelementptr inbounds %CondorRegion, ptr %tp, i32 0, i32 3");
-        let _ = writeln!(ir, "  %tha = load ptr, ptr %p_tha, align 8");
-        let _ = writeln!(ir, "  %thptr = getelementptr i8, ptr %tha, i64 %toff");
-        let _ = writeln!(ir, "  %tv_raw = load {}, ptr %thptr, align 1", lty);
-        if w == 8 {
-            let _ = writeln!(ir, "  %tret = insertvalue {{ i64, i32 }} {{ i64 0, i32 0 }}, i64 %tv_raw, 0");
-            let _ = writeln!(ir, "  ret {{ i64, i32 }} %tret");
-        } else {
-            let _ = writeln!(ir, "  %tv_ext = zext {} %tv_raw to i64", lty);
-            let _ = writeln!(ir, "  %tret = insertvalue {{ i64, i32 }} {{ i64 0, i32 0 }}, i64 %tv_ext, 0");
-            let _ = writeln!(ir, "  ret {{ i64, i32 }} %tret");
-        }
-        let _ = writeln!(ir, "slow:");
-        let _ = writeln!(ir, "  %p_fn = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 11");
-        let _ = writeln!(ir, "  %fn = load ptr, ptr %p_fn, align 8");
-        let _ = writeln!(ir, "  %sret = call {{ i64, i64 }} %fn(ptr %ctx, i64 %vaddr, i64 {}, i64 %cu_rem)", w);
-        let _ = writeln!(ir, "  %sval = extractvalue {{ i64, i64 }} %sret, 0");
-        let _ = writeln!(ir, "  %src64 = extractvalue {{ i64, i64 }} %sret, 1");
-        let _ = writeln!(ir, "  %src32 = trunc i64 %src64 to i32");
-        let _ = writeln!(ir, "  %r1 = insertvalue {{ i64, i32 }} poison, i64 %sval, 0");
-        let _ = writeln!(ir, "  %r2 = insertvalue {{ i64, i32 }} %r1, i32 %src32, 1");
-        let _ = writeln!(ir, "  ret {{ i64, i32 }} %r2");
-        let _ = writeln!(ir, "}}\n");
-    }
-
-    for (w, sty) in [(1u8, "i8"), (2, "i16"), (4, "i32"), (8, "i64")] {
-        let _ = writeln!(
-            ir,
-            "define internal fastcc i32 @condor_store_miss_{}(ptr noalias nocapture %ctx, i64 %vaddr, i64 %val, i64 %cu_rem) noinline cold {{",
-            w
-        );
-        let _ = writeln!(ir, "entry:");
-        let _ = writeln!(ir, "  %tsh = lshr i64 %vaddr, 13");
-        let _ = writeln!(ir, "  %tidx = and i64 %tsh, {}", CONDOR_TLB_ENTRIES - 1);
-        let _ = writeln!(ir, "  %tp = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 1, i64 %tidx");
-        let _ = writeln!(ir, "  %tvs = load i64, ptr %tp, align 8");
-        let _ = writeln!(ir, "  %p_tlw = getelementptr inbounds %CondorRegion, ptr %tp, i32 0, i32 2");
-        let _ = writeln!(ir, "  %tlw = load i64, ptr %p_tlw, align 8");
-        let _ = writeln!(ir, "  %toff = sub i64 %vaddr, %tvs");
-        if w == 1 {
-            let _ = writeln!(ir, "  %tok = icmp ult i64 %toff, %tlw");
-        } else {
-            let _ = writeln!(ir, "  %tlim = call i64 @llvm.usub.sat.i64(i64 %tlw, i64 {})", w - 1);
-            let _ = writeln!(ir, "  %tok = icmp ult i64 %toff, %tlim");
-        }
-        let _ = writeln!(ir, "  br i1 %tok, label %tlb_hit, label %slow, !prof !1");
-        let _ = writeln!(ir, "tlb_hit:");
-        let _ = writeln!(ir, "  %p_tha = getelementptr inbounds %CondorRegion, ptr %tp, i32 0, i32 3");
-        let _ = writeln!(ir, "  %tha = load ptr, ptr %p_tha, align 8");
-        let _ = writeln!(ir, "  %thptr = getelementptr i8, ptr %tha, i64 %toff");
-        if w == 8 {
-            let _ = writeln!(ir, "  store i64 %val, ptr %thptr, align 1");
-        } else {
-            let _ = writeln!(ir, "  %tvt = trunc i64 %val to {}", sty);
-            let _ = writeln!(ir, "  store {} %tvt, ptr %thptr, align 1", sty);
-        }
-        let _ = writeln!(ir, "  ret i32 0");
-        let _ = writeln!(ir, "slow:");
-        let _ = writeln!(ir, "  %p_fn = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 12");
-        let _ = writeln!(ir, "  %fn = load ptr, ptr %p_fn, align 8");
-        let _ = writeln!(ir, "  %rc = call i32 %fn(ptr %ctx, i64 %vaddr, i64 %val, i64 {}, i64 %cu_rem)", w);
-        let _ = writeln!(ir, "  ret i32 %rc");
-        let _ = writeln!(ir, "}}\n");
-    }
+    emit_cache_probe_miss_helpers(ir);
 
     // Compact single-indexed-lookup `noinline` fallback load helpers (used for polymorphic & cold
     // ops, and as the cold fallback for monomorphic inline bucket fast-paths — zero 4-way switch!).
@@ -1223,7 +1163,7 @@ fn emit_peregrine_preamble(
             let _ = writeln!(ir, "  ret {{ i64, i32 }} %ret");
         }
         let _ = writeln!(ir, "miss:");
-        let _ = writeln!(ir, "  %mres = tail call fastcc {{ i64, i32 }} @condor_load_miss_{}(ptr %ctx, i64 %vaddr, i64 %cu_rem) cold", w);
+        let _ = writeln!(ir, "  %mres = tail call fastcc {{ i64, i32 }} @condor_load_miss_{}(ptr %ctx, i64 %vaddr, i64 %cu_rem)", w);
         let _ = writeln!(ir, "  ret {{ i64, i32 }} %mres");
         let _ = writeln!(ir, "}}\n");
     }
@@ -1299,34 +1239,12 @@ fn emit_peregrine_preamble(
         }
         let _ = writeln!(ir, "  ret i32 0");
         let _ = writeln!(ir, "miss:");
-        let _ = writeln!(ir, "  %mrc = tail call fastcc i32 @condor_store_miss_{}(ptr %ctx, i64 %vaddr, i64 %val, i64 %cu_rem) cold", w);
+        let _ = writeln!(ir, "  %mrc = tail call fastcc i32 @condor_store_miss_{}(ptr %ctx, i64 %vaddr, i64 %val, i64 %cu_rem)", w);
         let _ = writeln!(ir, "  ret i32 %mrc");
         let _ = writeln!(ir, "}}\n");
     }
 
-    // Direct syscall wrapper (general aliasing = conservatively invalidates region caches across CPI)
-    let _ = writeln!(
-        ir,
-        "define internal fastcc {{ i64, i64, i32 }} @condor_syscall(ptr noalias nocapture %ctx, i32 %idx, i64 %r1, i64 %r2, i64 %r3, i64 %r4, i64 %r5, i64 %cu_rem) noinline {{"
-    );
-    let _ = writeln!(ir, "entry:");
-    let _ = writeln!(ir, "  %oom = icmp slt i64 %cu_rem, 0");
-    let _ = writeln!(ir, "  br i1 %oom, label %ret_oom, label %do_call, !prof !0");
-    let _ = writeln!(ir, "ret_oom:");
-    let _ = writeln!(ir, "  ret {{ i64, i64, i32 }} {{ i64 0, i64 -1, i32 {} }}", EXIT_EXCEEDED_MAX_INSNS);
-    let _ = writeln!(ir, "do_call:");
-    let _ = writeln!(ir, "  %p_fn = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 13");
-    let _ = writeln!(ir, "  %fn = load ptr, ptr %p_fn, align 8");
-    let _ = writeln!(ir, "  %rc = call i32 %fn(ptr %ctx, i32 %idx, i64 %r1, i64 %r2, i64 %r3, i64 %r4, i64 %r5, i64 %cu_rem)");
-    let _ = writeln!(ir, "  %p_cu = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 2");
-    let _ = writeln!(ir, "  %cu_after = load i64, ptr %p_cu, align 8");
-    let _ = writeln!(ir, "  %p_r0 = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 3");
-    let _ = writeln!(ir, "  %r0 = load i64, ptr %p_r0, align 8");
-    let _ = writeln!(ir, "  %v1 = insertvalue {{ i64, i64, i32 }} poison, i64 %r0, 0");
-    let _ = writeln!(ir, "  %v2 = insertvalue {{ i64, i64, i32 }} %v1, i64 %cu_after, 1");
-    let _ = writeln!(ir, "  %v3 = insertvalue {{ i64, i64, i32 }} %v2, i32 %rc, 2");
-    let _ = writeln!(ir, "  ret {{ i64, i64, i32 }} %v3");
-    let _ = writeln!(ir, "}}\n");
+    emit_direct_syscall_helper(ir);
 
     // CALL_REG dispatcher: direct local calls for hot targets, Tier 1 fallback for unseen targets
     if meta.has_call_reg {
@@ -1367,7 +1285,7 @@ fn emit_peregrine_preamble(
             }
         }
         let _ = writeln!(ir, "cold_cr:");
-        let _ = writeln!(ir, "  %p_cr = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 18");
+        let _ = writeln!(ir, "  %p_cr = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 13");
         let _ = writeln!(ir, "  %cr_fn = load ptr, ptr %p_cr, align 8, !alias.scope !10, !noalias !20");
         let _ = writeln!(ir, "  %is_null = icmp eq ptr %cr_fn, null");
         let _ = writeln!(ir, "  br i1 %is_null, label %bad, label %do_cold, !prof !0");
@@ -1590,7 +1508,7 @@ fn emit_peregrine_entry(
     let _ = writeln!(ir, "  %cu0 = load i64, ptr %p_cu, align 8, !alias.scope !10, !noalias !20");
     let entry_arg_mask = tier1.meta.cc_info.live_args.get(&entry_pc).copied().unwrap_or(0);
     if has_arg10 && (entry_arg_mask & (1u16 << 10)) != 0 {
-        let _ = writeln!(ir, "  %p_r10 = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 6");
+        let _ = writeln!(ir, "  %p_r10 = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 4");
         let _ = writeln!(ir, "  %r10 = load i64, ptr %p_r10, align 8, !alias.scope !10, !noalias !20");
     }
     let mut call_args = String::from("ptr %ctx, i64 %cu0, i64 0");
@@ -1613,8 +1531,6 @@ fn emit_peregrine_entry(
     let _ = writeln!(ir, "  store i64 %cu1, ptr %p_cu, align 8");
     let _ = writeln!(ir, "  %p_r0 = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 3");
     let _ = writeln!(ir, "  store i64 %r0, ptr %p_r0, align 8");
-    let _ = writeln!(ir, "  %p_ec = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 4");
-    let _ = writeln!(ir, "  store i32 %ec, ptr %p_ec, align 4");
     let _ = writeln!(ir, "  ret i32 %ec");
     let _ = writeln!(ir, "}}");
 }
@@ -1743,13 +1659,13 @@ pub fn compile_peregrine_spec_from_snapshot(
 
     let opt_lvl = match std::env::var("PEREGRINE_OPT_LEVEL") {
         Ok(v) => v,
-        Err(_) if hot_fns_count > 160 => "O2".to_string(),
+        Err(_) if hot_fns_count > 320 => "O2".to_string(),
         Err(_) => "O3".to_string(),
     };
     let pass_arg = format!("-passes=default<{}>", opt_lvl);
     let rem = timeout.saturating_sub(t_total.elapsed());
     let mut opt_cmd = Command::new("opt");
-    opt_cmd.arg(&pass_arg).arg(&raw_ll).arg("-o").arg(&opt_bc);
+    opt_cmd.arg(&pass_arg).arg("-mcpu=native").arg(&raw_ll).arg("-o").arg(&opt_bc);
     run_cmd_with_timeout(&mut opt_cmd, rem, "peregrine opt").map_err(cleanup_err)?;
 
     let rem = timeout.saturating_sub(t_total.elapsed());
@@ -1813,11 +1729,11 @@ pub fn compile_peregrine_spec_from_snapshot(
         total_fns_count,
         compile_ms: t_total.elapsed().as_secs_f64() * 1000.0,
         text_bytes,
-        hits: AtomicU64::new(0),
-        hit_cu: AtomicU64::new(0),
+        budget_counted: false,
         lib_handle: handle,
         entry_fn,
         temp_dir,
+        hit_stats: CachePadded((AtomicU64::new(0), AtomicU64::new(0))),
     })
 }
 
@@ -1825,13 +1741,88 @@ pub fn compile_peregrine_spec_from_snapshot(
 // 4. Online V8-Style FeedbackVector, 8-Sample PGO, & Lock-Free Dispatch Slot
 // ============================================================================
 
+/// Compact 32-byte read-only dispatch entry for `GuardKind::DirectMapped` specs
+/// (2 entries per 64B cache line -> up to 8 specs fit in 4 immutable cache lines with
+/// zero cross-core false sharing and branchless mask+compare matching).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DirectDispatchEntry {
+    expected: u64,
+    mask: u64,
+    entry_fn: extern "C" fn(*mut CondorCtx, u64, u64, u64, u64, u64) -> i32,
+    min_len: u32,
+    max_len: u32,
+}
+
+impl DirectDispatchEntry {
+    fn from_spec(spec: &PeregrineCompiled) -> Self {
+        let d = spec.guard.disc;
+        let mask: u64 = match d.width {
+            0 => 0,
+            1 => 0x0000_0000_0000_00ff,
+            4 => 0x0000_0000_ffff_ffff,
+            8 => u64::MAX,
+            w => (1u64 << (w as u32 * 8)).wrapping_sub(1),
+        };
+        let expected = u64::from_le_bytes(d.bytes) & mask;
+        let max_len = if d.width == 0 { 0 } else { u32::MAX };
+        Self {
+            expected,
+            mask,
+            entry_fn: spec.entry_fn,
+            min_len: d.width as u32,
+            max_len,
+        }
+    }
+
+    #[inline(always)]
+    fn disc_key(&self) -> DiscKey {
+        DiscKey {
+            width: self.min_len as u8,
+            bytes: self.expected.to_le_bytes(),
+        }
+    }
+}
+
+/// Outcome of `PeregrineSlot::try_dispatch`: on miss, carries any already-extracted `FastDisc`
+/// so Tier-1 feedback doesn't re-read `regions.last()` and `ix_data`.
+pub enum DispatchOutcome {
+    Hit(DiscKey),
+    Miss(Option<FastDisc>),
+}
+
 /// Immutable published table of compiled Peregrine Tier 2 specs for one program.
 pub struct PeregrineTable {
+    /// Non-empty iff every spec in `specs` is `GuardKind::DirectMapped` (100% of Agave 5.0 mainnet).
+    direct_entries: Box<[DirectDispatchEntry]>,
     pub specs: Vec<Arc<PeregrineCompiled>>,
+}
+
+impl PeregrineTable {
+    fn new(specs: Vec<Arc<PeregrineCompiled>>) -> Self {
+        let all_direct = !specs.is_empty()
+            && specs
+                .iter()
+                .all(|s| matches!(s.guard.kind, GuardKind::DirectMapped));
+        let direct_entries = if all_direct {
+            specs
+                .iter()
+                .map(|s| DirectDispatchEntry::from_spec(s))
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        } else {
+            Box::new([])
+        };
+        Self {
+            direct_entries,
+            specs,
+        }
+    }
 }
 
 struct SamplingSession {
     disc: DiscKey,
+    cand_cu: u64,
     target_samples: usize,
     sample_count: usize,
     samples: Vec<ParsedInput>,
@@ -1922,7 +1913,7 @@ impl FeedbackState {
         1
     }
 
-    fn next_candidate(&self) -> Option<DiscKey> {
+    fn next_candidate(&self) -> Option<(DiscKey, u64)> {
         let prog_thresh = PEREGRINE_PROG_CU.load(Ordering::Relaxed);
         let cand_thresh = PEREGRINE_CAND_CU.load(Ordering::Relaxed);
         let min_calls = PEREGRINE_CAND_CALLS.load(Ordering::Relaxed);
@@ -1946,14 +1937,14 @@ impl FeedbackState {
             if calls >= (min_calls / 2).max(8)
                 && cu >= cand_thresh
                 && cu >= calls.saturating_mul(min_avg_cu)
-                && cu * 100 >= self.tier1_cu * 8
+                && cu * 100 >= self.tier1_cu * 4
             {
                 if best.map_or(true, |(_, bcu)| cu > bcu) {
                     best = Some((k, cu));
                 }
             }
         }
-        best.map(|(k, _)| k)
+        best
     }
 }
 
@@ -1998,19 +1989,28 @@ pub fn telemetry_snapshot() -> Vec<PeregrineSpecTelemetry> {
         .clone()
 }
 
-/// Per-`Executable` Peregrine Tier 2 slot embedded in `CondorSlot`.
-pub struct PeregrineSlot {
+struct PeregrineHot {
     table_ptr: AtomicPtr<PeregrineTable>,
     sampling_active: AtomicBool,
     feedback_done: AtomicBool,
-    feedback_tick: AtomicU64,
+}
+
+/// Per-`Executable` Peregrine Tier 2 slot embedded in `CondorSlot`.
+/// Read-mostly dispatch pointers (`hot`) are cache-line-isolated from `feedback_tick`
+/// and `inner` so T1 feedback increments never invalidate T2 dispatch lines across cores.
+pub struct PeregrineSlot {
+    hot: CachePadded<PeregrineHot>,
+    feedback_tick: CachePadded<AtomicU64>,
     inner: Mutex<PeregrineInner>,
 }
 
 impl std::fmt::Debug for PeregrineSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PeregrineSlot")
-            .field("active", &(!self.table_ptr.load(Ordering::Relaxed).is_null()))
+            .field(
+                "active",
+                &(!self.hot.table_ptr.load(Ordering::Relaxed).is_null()),
+            )
             .finish()
     }
 }
@@ -2024,18 +2024,22 @@ impl Default for PeregrineSlot {
 impl PeregrineSlot {
     pub fn new() -> Self {
         Self {
-            table_ptr: AtomicPtr::new(std::ptr::null_mut()),
-            sampling_active: AtomicBool::new(false),
-            feedback_done: AtomicBool::new(false),
-            feedback_tick: AtomicU64::new(0),
+            hot: CachePadded(PeregrineHot {
+                table_ptr: AtomicPtr::new(std::ptr::null_mut()),
+                sampling_active: AtomicBool::new(false),
+                feedback_done: AtomicBool::new(false),
+            }),
+            feedback_tick: CachePadded(AtomicU64::new(0)),
             inner: Mutex::new(PeregrineInner::default()),
         }
     }
 
     pub fn reset(&self) {
-        self.table_ptr.store(std::ptr::null_mut(), Ordering::Release);
-        self.sampling_active.store(false, Ordering::Release);
-        self.feedback_done.store(false, Ordering::Release);
+        self.hot
+            .table_ptr
+            .store(std::ptr::null_mut(), Ordering::Release);
+        self.hot.sampling_active.store(false, Ordering::Release);
+        self.hot.feedback_done.store(false, Ordering::Release);
         self.feedback_tick.store(0, Ordering::Relaxed);
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.current = None;
@@ -2046,7 +2050,7 @@ impl PeregrineSlot {
 
     #[inline(always)]
     pub fn has_specs(&self) -> bool {
-        !self.table_ptr.load(Ordering::Acquire).is_null()
+        !self.hot.table_ptr.load(Ordering::Acquire).is_null()
     }
 
     /// Ultra-cheap lock-free gate before extracting discriminators for Tier 2 feedback.
@@ -2055,8 +2059,8 @@ impl PeregrineSlot {
     #[inline(always)]
     pub fn wants_feedback(&self) -> bool {
         if !TELEMETRY_ENABLED.load(Ordering::Relaxed)
-            || self.feedback_done.load(Ordering::Relaxed)
-            || self.sampling_active.load(Ordering::Relaxed)
+            || self.hot.feedback_done.load(Ordering::Relaxed)
+            || self.hot.sampling_active.load(Ordering::Relaxed)
         {
             return false;
         }
@@ -2068,7 +2072,7 @@ impl PeregrineSlot {
 
     #[inline(always)]
     fn get_table_ref(&self) -> Option<&PeregrineTable> {
-        let p = self.table_ptr.load(Ordering::Acquire);
+        let p = self.hot.table_ptr.load(Ordering::Acquire);
         if p.is_null() {
             None
         } else {
@@ -2076,60 +2080,73 @@ impl PeregrineSlot {
         }
     }
 
-    /// Hot-path Tier 2 dispatch. Returns `Some(disc_key)` if executed in Peregrine Tier 2,
-    /// `None` to fall through to Condor Tier 1.
+    /// Hot-path Tier 2 dispatch. Returns `DispatchOutcome::Hit(disc_key)` if executed in
+    /// Peregrine Tier 2, or `DispatchOutcome::Miss(cached_fd)` to fall through to Condor Tier 1.
     #[inline(always)]
     pub fn try_dispatch<C: ContextObject>(
         &self,
         executable: &Executable<C>,
         tier1: &CondorCompiled,
         vm: &mut EbpfVm<C>,
-    ) -> Option<DiscKey> {
-        let table = self.get_table_ref()?;
-        // Fast O(1) direct-mapped path for Agave 5.0: avoid scanning all regions via
-        // `fast_dispatch_input_slice` when compiled specs use `GuardKind::DirectMapped`.
-        if table
-            .specs
-            .first()
-            .is_some_and(|s| matches!(s.guard.kind, GuardKind::DirectMapped))
-        {
-            if !verify_stack_for_peregrine(executable, vm) {
-                return None;
-            }
-            let fd = fast_extract_disc_from_vm(vm)?;
-            for spec in &table.specs {
-                if spec.guard.matches_direct(&fd) {
-                    let dk = spec.guard.disc;
-                    spec.invoke(tier1, executable, vm);
-                    return Some(dk);
+    ) -> DispatchOutcome {
+        let Some(table) = self.get_table_ref() else {
+            return DispatchOutcome::Miss(None);
+        };
+        // Fast O(1) direct-mapped path for Agave 5.0: match compact 32B read-only
+        // `direct_entries` FIRST (zero stack scan on miss!) and fuse stack verification into
+        // `populate_regions_fast` on hit (1 pass over `regions[..5]` instead of 2!).
+        if !table.direct_entries.is_empty() {
+            let Some(fd) = fast_extract_disc_from_vm(vm) else {
+                return DispatchOutcome::Miss(None);
+            };
+            let disc_u64 = u64::from_le_bytes(fd.disc8);
+            let ix_len = fd.ix_data_len as u32;
+            for e in table.direct_entries.iter() {
+                if ix_len >= e.min_len && ix_len <= e.max_len && (disc_u64 & e.mask) == e.expected {
+                    let dk = e.disc_key();
+                    if invoke_condor_entry_verified(
+                        e.entry_fn,
+                        &tier1.syscalls,
+                        tier1.tier1_fn_ptrs.as_ptr(),
+                        tier1.tier1_call_reg_ptr,
+                        executable,
+                        vm,
+                    ) {
+                        return DispatchOutcome::Hit(dk);
+                    }
+                    return DispatchOutcome::Miss(Some(fd));
                 }
             }
-            return None;
+            return DispatchOutcome::Miss(Some(fd));
         }
         if let Some(buf) = fast_dispatch_input_slice(executable, vm) {
-            let fd = fast_extract_disc(buf)?;
+            let Some(fd) = fast_extract_disc(buf) else {
+                return DispatchOutcome::Miss(None);
+            };
             for spec in &table.specs {
                 if spec.guard.matches(buf, &fd) {
                     let dk = spec.guard.disc;
                     spec.invoke(tier1, executable, vm);
-                    return Some(dk);
+                    return DispatchOutcome::Hit(dk);
                 }
             }
-            return None;
+            return DispatchOutcome::Miss(Some(fd));
         }
-        // Fallback direct-mapped multi-region input fast path
+        // Fallback direct-mapped multi-region input fast path (mixed table)
         if !verify_stack_for_peregrine(executable, vm) {
-            return None;
+            return DispatchOutcome::Miss(None);
         }
-        let fd = fast_extract_disc_from_vm(vm)?;
+        let Some(fd) = fast_extract_disc_from_vm(vm) else {
+            return DispatchOutcome::Miss(None);
+        };
         for spec in &table.specs {
             if spec.guard.matches_direct(&fd) {
                 let dk = spec.guard.disc;
                 spec.invoke(tier1, executable, vm);
-                return Some(dk);
+                return DispatchOutcome::Hit(dk);
             }
         }
-        None
+        DispatchOutcome::Miss(Some(fd))
     }
 
     /// If a PGO sampling session is active and this invocation matches the target discriminator,
@@ -2142,7 +2159,7 @@ impl PeregrineSlot {
         vm: &mut EbpfVm<C>,
         call_frames: &mut [CallFrame],
     ) -> Option<(Option<ParsedInput>, PgoTrace)> {
-        if !self.sampling_active.load(Ordering::Acquire) {
+        if !self.hot.sampling_active.load(Ordering::Acquire) {
             return None;
         }
         let target_disc = {
@@ -2237,22 +2254,42 @@ impl PeregrineSlot {
         if !TELEMETRY_ENABLED.load(Ordering::Relaxed) {
             return;
         }
+        thread_local! {
+            static TL_T2_TEL: std::cell::Cell<(usize, DiscKey, u64, u64)> =
+                const { std::cell::Cell::new((0, DiscKey { width: 0, bytes: [0; 8] }, 0, 0)) };
+        }
+        let flush = TL_T2_TEL.with(|cell| {
+            let (ep, dk, cnt, sum_cu) = cell.get();
+            if (ep == exec_ptr && dk == disc) || cnt == 0 {
+                let nc = cnt + 1;
+                let ncu = sum_cu.wrapping_add(cu);
+                if nc >= 64 {
+                    cell.set((exec_ptr, disc, 0, 0));
+                    Some((nc, ncu))
+                } else {
+                    cell.set((exec_ptr, disc, nc, ncu));
+                    None
+                }
+            } else {
+                Some((1, cu))
+            }
+        });
+        let Some((dc, dcu)) = flush else {
+            return;
+        };
         let Some(table) = self.get_table_ref() else {
             return;
         };
         for spec in &table.specs {
             if spec.guard.disc == disc {
-                let h = spec.hits.fetch_add(1, Ordering::Relaxed) + 1;
-                let hcu = spec.hit_cu.fetch_add(cu, Ordering::Relaxed) + cu;
-                // Only sync to global telemetry vec every 256 hits (zero hot-path mutex contention).
-                if (h & 0xff) == 0 {
-                    if let Ok(mut vec) = peregrine_telemetry_map().try_lock() {
-                        for e in vec.iter_mut() {
-                            if e.executable_ptr == exec_ptr && e.disc == disc {
-                                e.hits = h;
-                                e.hit_cu = hcu;
-                                break;
-                            }
+                let h = spec.hit_stats.0.0.fetch_add(dc, Ordering::Relaxed) + dc;
+                let hcu = spec.hit_stats.0.1.fetch_add(dcu, Ordering::Relaxed) + dcu;
+                if let Ok(mut vec) = peregrine_telemetry_map().try_lock() {
+                    for e in vec.iter_mut() {
+                        if e.executable_ptr == exec_ptr && e.disc == disc {
+                            e.hits = h;
+                            e.hit_cu = hcu;
+                            break;
                         }
                     }
                 }
@@ -2265,8 +2302,8 @@ impl PeregrineSlot {
     /// discriminator crosses thresholds.
     pub fn record_tier1_feedback(&self, fd: Option<FastDisc>, cu: u64) {
         let Some(fd) = fd else { return };
-        if self.feedback_done.load(Ordering::Relaxed)
-            || self.sampling_active.load(Ordering::Acquire)
+        if self.hot.feedback_done.load(Ordering::Relaxed)
+            || self.hot.sampling_active.load(Ordering::Acquire)
         {
             return;
         }
@@ -2276,7 +2313,7 @@ impl PeregrineSlot {
         };
         let cur_specs = g.current.as_ref().map(|t| t.specs.len()).unwrap_or(0);
         if cur_specs >= max_specs {
-            self.feedback_done.store(true, Ordering::Release);
+            self.hot.feedback_done.store(true, Ordering::Release);
             return;
         }
         if g.sampling.is_some() {
@@ -2289,22 +2326,29 @@ impl PeregrineSlot {
             && g.feedback.tier1_calls >= 512
             && g.feedback.tier1_cu < g.feedback.tier1_calls.saturating_mul(800)
         {
-            self.feedback_done.store(true, Ordering::Release);
+            self.hot.feedback_done.store(true, Ordering::Release);
             return;
         }
-        if let Some(cand) = g.feedback.next_candidate() {
+        if let Some((cand, cand_cu)) = g.feedback.next_candidate() {
             g.feedback.attempted.insert(cand);
             let target_samples = PEREGRINE_SAMPLE_CALLS.load(Ordering::Relaxed) as usize;
             g.sampling = Some(SamplingSession {
                 disc: cand,
+                cand_cu,
                 target_samples,
                 sample_count: 0,
                 samples: Vec::with_capacity(target_samples),
                 all_single_region: true,
                 trace: PgoTrace::default(),
             });
-            self.sampling_active.store(true, Ordering::Release);
+            self.hot.sampling_active.store(true, Ordering::Release);
         }
+    }
+
+    /// Re-allow a discriminator whose queued Tier-2 job was displaced by a higher-ROI job.
+    pub(crate) fn revert_attempted(&self, disc: &DiscKey) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.feedback.attempted.remove(disc);
     }
 
     /// Publish a freshly compiled Peregrine Tier 2 specialization atomically.
@@ -2314,6 +2358,9 @@ impl PeregrineSlot {
         disc: DiscKey,
         compiled: PeregrineCompiled,
     ) {
+        if compiled.budget_counted {
+            super::record_code_bytes_added(compiled.text_bytes);
+        }
         {
             let mut tel = peregrine_telemetry_map()
                 .lock()
@@ -2340,14 +2387,14 @@ impl PeregrineSlot {
             .unwrap_or_default();
         specs.push(new_spec);
         let saturated = specs.len() >= max_specs;
-        let new_table = Arc::new(PeregrineTable { specs });
+        let new_table = Arc::new(PeregrineTable::new(specs));
         let raw = Arc::as_ptr(&new_table) as *mut PeregrineTable;
         if let Some(old) = g.current.replace(new_table) {
             g.retired.push(old);
         }
-        self.table_ptr.store(raw, Ordering::Release);
+        self.hot.table_ptr.store(raw, Ordering::Release);
         if saturated {
-            self.feedback_done.store(true, Ordering::Release);
+            self.hot.feedback_done.store(true, Ordering::Release);
         }
     }
 
@@ -2361,10 +2408,10 @@ impl PeregrineSlot {
         parsed: Option<ParsedInput>,
         trace: PgoTrace,
     ) {
-        let ready: Option<(DiscKey, Vec<ParsedInput>, bool, PgoTrace)> = {
+        let ready: Option<(DiscKey, u64, Vec<ParsedInput>, bool, PgoTrace)> = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let Some(sess) = g.sampling.as_mut() else {
-                self.sampling_active.store(false, Ordering::Release);
+                self.hot.sampling_active.store(false, Ordering::Release);
                 return;
             };
             sess.trace.merge_from(&trace);
@@ -2376,14 +2423,20 @@ impl PeregrineSlot {
             }
             if sess.sample_count >= sess.target_samples {
                 let done = g.sampling.take().unwrap();
-                self.sampling_active.store(false, Ordering::Release);
-                Some((done.disc, done.samples, done.all_single_region, done.trace))
+                self.hot.sampling_active.store(false, Ordering::Release);
+                Some((
+                    done.disc,
+                    done.cand_cu,
+                    done.samples,
+                    done.all_single_region,
+                    done.trace,
+                ))
             } else {
                 None
             }
         };
 
-        let Some((disc, samples, all_single_region, merged_trace)) = ready else {
+        let Some((disc, cand_cu, samples, all_single_region, merged_trace)) = ready else {
             return;
         };
         let guard = if all_single_region && !samples.is_empty() {
@@ -2405,6 +2458,7 @@ impl PeregrineSlot {
                 disc,
                 guard,
                 merged_trace,
+                cand_cu,
             );
             if !ok {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -2413,7 +2467,8 @@ impl PeregrineSlot {
             return;
         }
         match compile_peregrine_spec_from_snapshot(&snapshot, tier1, guard, merged_trace) {
-            Ok(compiled) => {
+            Ok(mut compiled) => {
+                compiled.budget_counted = true;
                 self.publish_spec(exec_ptr, disc, compiled);
             }
             Err(err) => {

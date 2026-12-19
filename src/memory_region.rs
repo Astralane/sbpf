@@ -8,7 +8,7 @@ use crate::{
     vm::{Config, ContextObject, EncryptedHostAddressToEbpfVm},
 };
 use std::fmt::Formatter;
-use std::{array, cell::UnsafeCell, fmt, mem, ops::Range, ptr};
+use std::{cell::UnsafeCell, fmt, mem, ops::Range, ptr};
 
 /// Types that can be used as backing memory for memory mappings.
 ///
@@ -346,6 +346,18 @@ impl MemoryRegion {
         }
         None
     }
+
+    /// Convert a virtual machine address into a host slice if the access type is permitted.
+    ///
+    /// See [`Self::vm_to_host_buffer`].
+    #[inline(always)]
+    fn map_fast(&self, access_type: AccessType, vm_addr: u64, len: u64) -> Option<HostBuffer> {
+        if self.host.is_mutable() || access_type != AccessType::Store {
+            self.vm_to_host_buffer(vm_addr, len)
+        } else {
+            None
+        }
+    }
 }
 
 impl fmt::Debug for MemoryRegion {
@@ -505,24 +517,229 @@ impl AlignedMemoryMapping {
     }
 }
 
-/// Maps virtual memory to host memory, finding regions with an eytzinger search.
+/// Exact `vm_addr => region index` lookup for sorted region start addresses.
+///
+/// Answers "how many regions start at or below `vm_addr`", which identifies the last region
+/// starting at or below `vm_addr` (the only region which may contain it). The answer depends
+/// only on the start addresses of the regions, which can not change without re-initializing the
+/// mapping, so it stays valid when regions are resized or redirected.
+///
+/// The address space is split into 4 GiB slabs (`vm_addr >> 32`, which is how the rodata, stack,
+/// heap and input sections are laid out). Every slab has a small table of equally sized
+/// power-of-two buckets, covering the start addresses in that slab. A table entry holds the
+/// number of regions starting at or below the first address of its bucket, thus two consecutive
+/// entries bracket the answer for all addresses in a bucket and typically are zero or one apart.
+///
+/// Layouts which would need too many slabs (very sparse ones) use a binary search instead.
+#[derive(Debug, Default)]
+struct RegionIndex {
+    /// Region start addresses in ascending order (same order as the regions)
+    starts: Vec<u64>,
+    /// `slab_count` slab headers of `SLAB_HEADER_LEN` entries each, followed by the bucket
+    /// tables of all the slabs. A bucket table has one entry per bucket and a final entry with
+    /// the number of regions starting at or below the last address of the slab.
+    table: Vec<u32>,
+    /// Number of slabs which have a header and a bucket table
+    slab_count: u64,
+    /// The layout has no slab tables, all lookups use a binary search
+    sparse: bool,
+}
+
+impl RegionIndex {
+    /// log2 of the slab size
+    const SLAB_SHIFT: u32 = 32;
+    /// Header layout: bucket shift, index of the last bucket, offset of the bucket table
+    const SLAB_HEADER_LEN: usize = 3;
+    /// Slab tables are used if the layout needs at most this many slabs more than twice the
+    /// number of regions.
+    const MAX_EXTRA_SLABS: u64 = 8;
+    /// Maximum number of regions for which slab tables are used
+    const MAX_INDEXED_REGIONS: usize = 1 << 24;
+    /// Maximum distance of two consecutive bucket table entries resolved without a binary search
+    const MAX_LINEAR_SCAN: usize = 4;
+
+    /// Removes all start addresses, every lookup returns 0 afterwards.
+    fn clear(&mut self) {
+        self.starts.clear();
+        self.table.clear();
+        self.slab_count = 0;
+        self.sparse = false;
+    }
+
+    /// Builds the index, `starts` must be in ascending order.
+    #[allow(clippy::arithmetic_side_effects)]
+    fn build(&mut self, starts: impl Iterator<Item = u64>) {
+        self.clear();
+        self.starts.extend(starts);
+        debug_assert!(self.starts.windows(2).all(|pair| pair[0] <= pair[1]));
+        let number_of_regions = self.starts.len();
+        let Some(last_start) = self.starts.last() else {
+            return;
+        };
+        let slab_count = (last_start >> Self::SLAB_SHIFT) + 1;
+        if number_of_regions > Self::MAX_INDEXED_REGIONS
+            || slab_count > (number_of_regions as u64) * 2 + Self::MAX_EXTRA_SLABS
+        {
+            self.sparse = true;
+            return;
+        }
+        // Every slab has a header and at least two bucket table entries, and all slabs together
+        // have less than four buckets per region on top of that.
+        self.table
+            .reserve(slab_count as usize * (Self::SLAB_HEADER_LEN + 2) + number_of_regions * 4);
+        self.table
+            .resize(slab_count as usize * Self::SLAB_HEADER_LEN, 0);
+        let mut begin = 0;
+        for slab in 0..slab_count {
+            let mut end = begin;
+            while end < number_of_regions && self.starts[end] >> Self::SLAB_SHIFT == slab {
+                end += 1;
+            }
+            let slab_base = slab << Self::SLAB_SHIFT;
+            let (bucket_shift, bucket_count) = if end - begin <= 1 {
+                // One bucket spanning the entire slab
+                (Self::SLAB_SHIFT, 1)
+            } else {
+                // Two buckets per region on average. The buckets are as small as possible while
+                // still covering all start addresses in the slab. Addresses beyond the last
+                // start address are clamped into the last bucket.
+                let bucket_count = ((end - begin) * 2).next_power_of_two();
+                let start_bits = u64::BITS - (self.starts[end - 1] - slab_base).leading_zeros();
+                (
+                    start_bits.saturating_sub(bucket_count.trailing_zeros()),
+                    bucket_count,
+                )
+            };
+            let header = slab as usize * Self::SLAB_HEADER_LEN;
+            self.table[header] = bucket_shift;
+            self.table[header + 1] = bucket_count as u32 - 1;
+            self.table[header + 2] = self.table.len() as u32;
+            // An entry is the index of the first region which starts above the first address
+            // of its bucket, that is the first region whose start address rounded up to a
+            // bucket boundary is in a later bucket.
+            let bucket_table = self.table.len();
+            self.table
+                .resize(bucket_table + bucket_count + 1, end as u32);
+            let mut bucket = 0;
+            for index in begin..end {
+                let slab_offset = self.starts[index] - slab_base;
+                let next_bucket =
+                    ((slab_offset + ((1u64 << bucket_shift) - 1)) >> bucket_shift) as usize;
+                if next_bucket > bucket {
+                    self.table[bucket_table + bucket..bucket_table + next_bucket]
+                        .fill(index as u32);
+                    bucket = next_bucket;
+                }
+            }
+            begin = end;
+        }
+        debug_assert_eq!(begin, number_of_regions);
+        self.slab_count = slab_count;
+    }
+
+    /// Returns the number of start addresses which are less than or equal to `vm_addr`.
+    #[inline(always)]
+    fn count_at_or_below(&self, vm_addr: u64) -> usize {
+        match self.count_at_or_below_in_slab(vm_addr) {
+            Some(count) => count,
+            None => self.count_at_or_below_without_slab(vm_addr),
+        }
+    }
+
+    /// Same as [`Self::count_at_or_below`] for addresses in a slab with a bucket table, `None`
+    /// for all other addresses.
+    #[allow(clippy::arithmetic_side_effects)]
+    #[inline(always)]
+    fn count_at_or_below_in_slab(&self, vm_addr: u64) -> Option<usize> {
+        let slab = vm_addr >> Self::SLAB_SHIFT;
+        if slab >= self.slab_count {
+            return None;
+        }
+        // Safety:
+        // build() created a header for every slab below slab_count, and a bucket table of
+        // (last_bucket + 2) entries at bucket_table for each of them. bucket is clamped to
+        // last_bucket. All bucket table entries are at most starts.len() and are ascending, so
+        // (count < upper_bound) implies that count is a valid index into starts.
+        unsafe {
+            let header = slab as usize * Self::SLAB_HEADER_LEN;
+            let bucket_shift = *self.table.get_unchecked(header);
+            let last_bucket = *self.table.get_unchecked(header + 1) as u64;
+            let bucket_table = *self.table.get_unchecked(header + 2) as usize;
+            let slab_offset = vm_addr & ((1u64 << Self::SLAB_SHIFT) - 1);
+            let bucket = (slab_offset >> bucket_shift).min(last_bucket) as usize;
+            let lower_bound = *self.table.get_unchecked(bucket_table + bucket) as usize;
+            let upper_bound = *self.table.get_unchecked(bucket_table + bucket + 1) as usize;
+            if upper_bound - lower_bound > Self::MAX_LINEAR_SCAN {
+                return Some(
+                    lower_bound
+                        + self
+                            .starts
+                            .get_unchecked(lower_bound..upper_bound)
+                            .partition_point(|start| *start <= vm_addr),
+                );
+            }
+            // The answer is in lower_bound..=upper_bound and these are usually equal or one
+            // apart.
+            let mut count = lower_bound;
+            while count < upper_bound && *self.starts.get_unchecked(count) <= vm_addr {
+                count += 1;
+            }
+            Some(count)
+        }
+    }
+
+    /// Same as [`Self::count_at_or_below`] for addresses in a slab without a bucket table.
+    #[inline(never)]
+    fn count_at_or_below_without_slab(&self, vm_addr: u64) -> usize {
+        if self.sparse {
+            self.starts.partition_point(|start| *start <= vm_addr)
+        } else {
+            // All regions start in a lower slab
+            self.starts.len()
+        }
+    }
+}
+
+/// Returns a value which no other call in this process returns (and which is never zero)
+fn next_generation() -> u64 {
+    use std::{
+        cell::Cell,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    // Every thread takes whole blocks from the global counter, so that this stays cheap and
+    // does not bounce a cache line between threads which set up mappings concurrently.
+    const BLOCK_SIZE: u64 = 1 << 16;
+    static NEXT_BLOCK: AtomicU64 = AtomicU64::new(BLOCK_SIZE);
+    thread_local! {
+        static NEXT: Cell<u64> = const { Cell::new(0) };
+    }
+    NEXT.with(|next| {
+        let mut generation = next.get();
+        if generation % BLOCK_SIZE == 0 {
+            generation = NEXT_BLOCK.fetch_add(BLOCK_SIZE, Ordering::Relaxed);
+        }
+        next.set(generation.wrapping_add(1));
+        generation
+    })
+}
+
+/// Maps virtual memory to host memory, finding regions with a slab-bucketed region index
+/// and a set-associative translation cache.
 pub struct MemoryMapping {
     initialized: bool,
     /// Executable sbpf_version
     sbpf_version: SBPFVersion,
     max_call_depth: i64,
     stack_frame_size: i64,
+    /// See [`Self::generation`]
+    generation: u64,
 
-    /// Cache of the recent lookups.
+    /// Cache of recent vm_addr => host memory translations.
     cache: UnsafeCell<MappingCache>,
-    /// Converts the Eytzinger order back to `regions` indices.
-    region_index_lookup: Box<[usize]>,
-    /// The regions' `vm_addr` fields in Eytzinger order.
-    region_addresses: Box<[u64]>,
+    /// Finds the region index for a vm_addr.
+    region_index: RegionIndex,
 
     regions: Box<[MemoryRegion]>,
-    /// Incremented whenever regions are replaced/mutated (used by Aviary fast-path cache).
-    generation: u64,
 }
 
 impl fmt::Debug for MemoryMapping {
@@ -538,12 +755,39 @@ impl fmt::Debug for MemoryMapping {
 }
 
 impl MemoryMapping {
-    /// Offset to the word containing the pointer to `[MemoryRegions]`.
+    /// Offset to the word containing the pointer to `[MemoryRegion]`.
     #[cfg_attr(
         not(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64")),
         expect(dead_code)
     )]
     pub(crate) const REGIONS_OFFSET: usize = mem::offset_of!(MemoryMapping, regions);
+
+    /// Offset of the field behind [`Self::generation`] for the JIT
+    #[cfg(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64"))]
+    pub(crate) const GENERATION_OFFSET: usize = mem::offset_of!(MemoryMapping, generation);
+
+    /// Offset of the sets of the translation cache, for generated code which probes it without
+    /// calling into [`Self::load_first_attempt`] or [`Self::store_first_attempt`].
+    ///
+    /// The sets are `[[CacheEntryLayout; CACHE_WAYS]; CACHE_SETS]`, see [`CacheEntryLayout`]
+    /// for the entries. The set of an address is `(vm_addr >> CACHE_SET_SHIFT) % CACHE_SETS`
+    /// and its ways have to be probed front to back. An address which is not found has to be
+    /// handed to [`Self::load_first_attempt_uncached`] or
+    /// [`Self::store_first_attempt_uncached`]. The cache must be probed anew for every access,
+    /// as anything which runs in between may flush or repopulate it or replace the entire
+    /// mapping.
+    #[cfg(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64"))]
+    pub(crate) const CACHE_SETS_OFFSET: usize =
+        mem::offset_of!(MemoryMapping, cache) + mem::offset_of!(MappingCache, sets);
+    /// See [`Self::CACHE_SETS_OFFSET`]
+    #[cfg(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64"))]
+    pub(crate) const CACHE_SETS: usize = MappingCache::SETS;
+    /// See [`Self::CACHE_SETS_OFFSET`]
+    #[cfg(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64"))]
+    pub(crate) const CACHE_WAYS: usize = MappingCache::WAYS;
+    /// See [`Self::CACHE_SETS_OFFSET`]
+    #[cfg(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64"))]
+    pub(crate) const CACHE_SET_SHIFT: u32 = MappingCache::CHUNK_SHIFT;
 
     /// Creates an initialized mapping of `len` empty regions.
     ///
@@ -559,14 +803,15 @@ impl MemoryMapping {
             sbpf_version,
             max_call_depth: config.max_call_depth as i64,
             stack_frame_size: config.stack_frame_size as i64,
+            generation: next_generation(),
             cache: UnsafeCell::new(MappingCache::new()),
-            region_index_lookup: vec![0; len].into_boxed_slice(),
-            region_addresses: vec![0; len].into_boxed_slice(),
+            region_index: RegionIndex::default(),
             regions,
-            generation: 0,
         };
         // The regions are sorted and do not overlap by construction.
-        mapping.construct_eytzinger_order(0, 0);
+        mapping
+            .region_index
+            .build(mapping.regions.iter().map(|region| region.vm_addr));
         mapping
     }
 
@@ -612,18 +857,107 @@ impl MemoryMapping {
         self.generate_access_violation_for(region, access_type, vm_addr, len)
     }
 
+    /// Returns the cached translation of the region which contains `vm_addr`.
+    #[inline(always)]
+    fn find_cached(&self, vm_addr: u64) -> Option<&MappingCacheEntry> {
+        // Safety:
+        // &mut references to the mapping cache are only created internally from methods that do not
+        // invoke each other and do not return references into the cache. MemoryMapping is !Sync,
+        // so there is no &mut reference to the cache while the one below is alive.
+        unsafe { &*self.cache.get() }.find(vm_addr)
+    }
+
+    /// Returns the cache entry of the region which contains `vm_addr`.
+    ///
+    /// This only handles the common case of an address inside of a region and in a slab with a
+    /// bucket table, so that it compiles to a leaf function. Returns `None` in all other cases
+    /// which have to be handled by [`Self::find_region`] instead.
+    #[allow(clippy::arithmetic_side_effects)]
+    #[inline(always)]
+    fn cache_entry_in_slab(&self, vm_addr: u64) -> Option<MappingCacheEntry> {
+        let count = self.region_index.count_at_or_below_in_slab(vm_addr)?;
+        if count == 0 {
+            return None;
+        }
+        // Safety:
+        // Same as in find_region()
+        let region = unsafe { self.regions.get_unchecked(count - 1) };
+        let entry = MappingCacheEntry::new(region);
+        entry.contains(vm_addr).then_some(entry)
+    }
+
+    /// Caches the region which contains `vm_addr` (see [`MappingCacheEntry::is_cacheable`])
+    /// and returns its cache entry.
+    ///
+    /// Returns `None` in the cases [`Self::cache_entry_in_slab`] does not handle, which are left
+    /// to [`Self::find_region_and_cache`].
+    ///
+    /// `vm_addr` should not be in the cache already, or its region ends up in there twice.
+    #[inline(always)]
+    fn cache_region_in_slab(&self, vm_addr: u64) -> Option<MappingCacheEntry> {
+        let entry = self.cache_entry_in_slab(vm_addr)?;
+        if entry.is_cacheable() {
+            // Safety:
+            // Same as in find_cached(), the reference is dropped before returning.
+            unsafe { &mut *self.cache.get() }.insert(vm_addr, entry);
+        }
+        Some(entry)
+    }
+
+    /// Returns the `MemoryRegion` which may contain the given address, and caches it if it does.
+    ///
+    /// `vm_addr` should not be in the cache already, or its region ends up in there twice.
+    #[allow(clippy::arithmetic_side_effects)]
+    #[inline(always)]
+    fn find_region_and_cache(&self, vm_addr: u64) -> Option<&MemoryRegion> {
+        let (_index, region) = self.find_region(vm_addr)?;
+        let entry = MappingCacheEntry::new(region);
+        if entry.contains(vm_addr) && entry.is_cacheable() {
+            // Safety:
+            // Same as in find_cached(), the reference is dropped before returning.
+            unsafe { &mut *self.cache.get() }.insert(vm_addr, entry);
+        }
+        Some(region)
+    }
+
     /// Same as [`MemoryMapping::map`], with simpler ABI.
     #[inline(always)]
     fn map_fast(&self, access_type: AccessType, vm_addr: u64, len: u64) -> Option<HostBuffer> {
         debug_assert!(self.initialized);
-        match self.find_region(vm_addr).map(|(_index, region)| region) {
-            Some(region)
-                if region.host_buffer().is_mutable() || access_type != AccessType::Store =>
-            {
-                region.vm_to_host_buffer(vm_addr, len)
-            }
-            _ => None,
+        match self.find_cached(vm_addr) {
+            Some(entry) => entry.map_fast(access_type, vm_addr, len),
+            None => self.map_fast_cache_miss(access_type, vm_addr, len),
         }
+    }
+
+    /// Continuation of [`MemoryMapping::map_fast`] for addresses which are not in the cache.
+    // This is out of line and a tail call, so that the callers of map_fast() do not need a stack
+    // frame in case of a cache hit. In turn, this only handles what can be done without calling
+    // another function and leaves the rest to map_fast_uncommon().
+    #[inline(never)]
+    fn map_fast_cache_miss(
+        &self,
+        access_type: AccessType,
+        vm_addr: u64,
+        len: u64,
+    ) -> Option<HostBuffer> {
+        match self.cache_region_in_slab(vm_addr) {
+            Some(entry) => entry.map_fast(access_type, vm_addr, len),
+            None => self.map_fast_uncommon(access_type, vm_addr, len),
+        }
+    }
+
+    /// Continuation of [`MemoryMapping::map_fast_cache_miss`] for addresses which are not inside
+    /// of a region or need a binary search to find their region.
+    #[inline(never)]
+    fn map_fast_uncommon(
+        &self,
+        access_type: AccessType,
+        vm_addr: u64,
+        len: u64,
+    ) -> Option<HostBuffer> {
+        self.find_region_and_cache(vm_addr)?
+            .map_fast(access_type, vm_addr, len)
     }
 
     /// Loads `size_of::<T>()` bytes at the given guest address without invoking the
@@ -635,8 +969,107 @@ impl MemoryMapping {
     pub fn load_first_attempt<T: Pod + Into<u64>>(&mut self, vm_addr: u64) -> Option<u64> {
         let len = mem::size_of::<T>() as u64;
         debug_assert!(len <= mem::size_of::<u64>() as u64);
-        let buf = self.map_fast(AccessType::Load, vm_addr, len)?;
+        debug_assert!(self.initialized);
+        let buf = match self.find_cached(vm_addr) {
+            Some(entry) => entry.map_fast(AccessType::Load, vm_addr, len)?,
+            None => return self.load_first_attempt_cache_miss::<T>(vm_addr),
+        };
         Some(unsafe { ptr::read_unaligned::<T>(buf.ptr().cast()) }.into())
+    }
+
+    /// Same as [`Self::load_first_attempt`], for a caller which has probed the cache itself
+    /// (see [`Self::CACHE_SETS_OFFSET`]) and did not find `vm_addr` in there.
+    #[cfg(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64"))]
+    #[inline]
+    pub(crate) fn load_first_attempt_uncached<T: Pod + Into<u64>>(
+        &mut self,
+        vm_addr: u64,
+    ) -> Option<u64> {
+        let len = mem::size_of::<T>() as u64;
+        debug_assert!(len <= mem::size_of::<u64>() as u64);
+        debug_assert!(self.initialized);
+        debug_assert!(self.find_cached(vm_addr).is_none());
+        self.load_first_attempt_cache_miss::<T>(vm_addr)
+    }
+
+    /// Continuation of [`MemoryMapping::load_first_attempt`], see
+    /// [`MemoryMapping::map_fast_cache_miss`].
+    #[inline(never)]
+    fn load_first_attempt_cache_miss<T: Pod + Into<u64>>(&self, vm_addr: u64) -> Option<u64> {
+        let len = mem::size_of::<T>() as u64;
+        let buf = match self.cache_region_in_slab(vm_addr) {
+            Some(entry) => entry.map_fast(AccessType::Load, vm_addr, len),
+            None => self.map_fast_uncommon(AccessType::Load, vm_addr, len),
+        }?;
+        Some(unsafe { ptr::read_unaligned::<T>(buf.ptr().cast()) }.into())
+    }
+
+    /// Pure-leaf slab fast path for Aviary's cold `MappingCache` miss trampoline (`width` in
+    /// `{1, 2, 4, 8}`). Performs zero function calls so LLVM shrink-wraps the caller to a
+    /// leaf function with minimal/zero stack traffic.
+    ///
+    /// When `mru_slot` is `Some` and the resolved entry is cacheable, updates `*mru_slot`
+    /// directly in-place with `[vm_addr, len, len_w, host]`.
+    #[inline(always)]
+    pub(crate) fn load_first_attempt_aviary_slab(
+        &mut self,
+        vm_addr: u64,
+        width: u64,
+        mru_slot: Option<&mut [u64; 4]>,
+    ) -> Option<u64> {
+        debug_assert!(matches!(width, 1 | 2 | 4 | 8));
+        debug_assert!(self.initialized);
+        let entry = self.cache_entry_in_slab(vm_addr)?;
+        let buf = entry.map_fast(AccessType::Load, vm_addr, width)?;
+        if entry.is_cacheable() {
+            // Safety: same contract as `cache_region_in_slab()`.
+            unsafe { &mut *self.cache.get() }.insert(vm_addr, entry);
+            if let Some(slot) = mru_slot {
+                if (entry.vm_addr >> 32) == 4
+                    && ((entry.vm_addr.saturating_add(entry.len).saturating_sub(1)) >> 32) == 4
+                {
+                    let lw = if entry.writable { entry.len } else { 0 };
+                    *slot = [entry.vm_addr, entry.len, lw, entry.host as u64];
+                }
+            }
+        }
+        let ptr = buf.ptr();
+        let val = unsafe {
+            match width {
+                8 => ptr::read_unaligned::<u64>(ptr.cast()),
+                4 => ptr::read_unaligned::<u32>(ptr.cast()) as u64,
+                1 => *ptr.cast::<u8>() as u64,
+                _ => ptr::read_unaligned::<u16>(ptr.cast()) as u64,
+            }
+        };
+        Some(val)
+    }
+
+    /// Cold continuation of [`Self::load_first_attempt_aviary_slab`] for regions outside the
+    /// fast slab index (e.g., >5-region bucket or unmapped address).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn load_first_attempt_aviary_uncommon(
+        &mut self,
+        vm_addr: u64,
+        width: u64,
+    ) -> Option<u64> {
+        if self.cache_entry_in_slab(vm_addr).is_some() {
+            // Slab found the region but `map_fast` rejected it (OOB/cross-region);
+            // go straight to `load_second_attempt` without inserting a duplicate cache entry.
+            return None;
+        }
+        let buf = self.map_fast_uncommon(AccessType::Load, vm_addr, width)?;
+        let ptr = buf.ptr();
+        let val = unsafe {
+            match width {
+                8 => ptr::read_unaligned::<u64>(ptr.cast()),
+                4 => ptr::read_unaligned::<u32>(ptr.cast()) as u64,
+                1 => *ptr.cast::<u8>() as u64,
+                _ => ptr::read_unaligned::<u16>(ptr.cast()) as u64,
+            }
+        };
+        Some(val)
     }
 
     /// Stores `value` at the given guest address without invoking the access violation handler.
@@ -647,10 +1080,110 @@ impl MemoryMapping {
     pub fn store_first_attempt<T: Pod>(&mut self, value: T, vm_addr: u64) -> bool {
         let len = mem::size_of::<T>() as u64;
         debug_assert!(len <= mem::size_of::<u64>() as u64);
-        let Some(buf) = self.map_fast(AccessType::Store, vm_addr, len) else {
+        debug_assert!(self.initialized);
+        let buf = match self.find_cached(vm_addr) {
+            Some(entry) => entry.map_fast(AccessType::Store, vm_addr, len),
+            None => return self.store_first_attempt_cache_miss(value, vm_addr),
+        };
+        let Some(buf) = buf else {
             return false;
         };
         unsafe { ptr::write_unaligned::<T>(buf.ptr_mut().cast(), value) };
+        true
+    }
+
+    /// Same as [`Self::store_first_attempt`], for a caller which has probed the cache itself
+    /// (see [`Self::CACHE_SETS_OFFSET`]) and did not find `vm_addr` in there.
+    #[cfg(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64"))]
+    #[inline]
+    pub(crate) fn store_first_attempt_uncached<T: Pod>(&mut self, value: T, vm_addr: u64) -> bool {
+        let len = mem::size_of::<T>() as u64;
+        debug_assert!(len <= mem::size_of::<u64>() as u64);
+        debug_assert!(self.initialized);
+        debug_assert!(self.find_cached(vm_addr).is_none());
+        self.store_first_attempt_cache_miss(value, vm_addr)
+    }
+
+    /// Continuation of [`MemoryMapping::store_first_attempt`], see
+    /// [`MemoryMapping::map_fast_cache_miss`].
+    #[inline(never)]
+    fn store_first_attempt_cache_miss<T: Pod>(&self, value: T, vm_addr: u64) -> bool {
+        let len = mem::size_of::<T>() as u64;
+        let Some(buf) = (match self.cache_region_in_slab(vm_addr) {
+            Some(entry) => entry.map_fast(AccessType::Store, vm_addr, len),
+            None => self.map_fast_uncommon(AccessType::Store, vm_addr, len),
+        }) else {
+            return false;
+        };
+        unsafe { ptr::write_unaligned::<T>(buf.ptr_mut().cast(), value) };
+        true
+    }
+
+    /// Pure-leaf slab fast path for Aviary's cold `MappingCache` store miss trampoline (`width` in
+    /// `{1, 2, 4, 8}`).
+    #[inline(always)]
+    pub(crate) fn store_first_attempt_aviary_slab(
+        &mut self,
+        value: u64,
+        vm_addr: u64,
+        width: u64,
+        mru_slot: Option<&mut [u64; 4]>,
+    ) -> bool {
+        debug_assert!(matches!(width, 1 | 2 | 4 | 8));
+        debug_assert!(self.initialized);
+        let Some(entry) = self.cache_entry_in_slab(vm_addr) else {
+            return false;
+        };
+        let Some(buf) = entry.map_fast(AccessType::Store, vm_addr, width) else {
+            return false;
+        };
+        if entry.is_cacheable() {
+            // Safety: same contract as `cache_region_in_slab()`.
+            unsafe { &mut *self.cache.get() }.insert(vm_addr, entry);
+            if let Some(slot) = mru_slot {
+                if (entry.vm_addr >> 32) == 4
+                    && ((entry.vm_addr.saturating_add(entry.len).saturating_sub(1)) >> 32) == 4
+                {
+                    *slot = [entry.vm_addr, entry.len, entry.len, entry.host as u64];
+                }
+            }
+        }
+        let ptr = buf.ptr_mut();
+        unsafe {
+            match width {
+                8 => ptr::write_unaligned::<u64>(ptr.cast(), value),
+                4 => ptr::write_unaligned::<u32>(ptr.cast(), value as u32),
+                1 => *ptr.cast::<u8>() = value as u8,
+                _ => ptr::write_unaligned::<u16>(ptr.cast(), value as u16),
+            }
+        }
+        true
+    }
+
+    /// Cold continuation of [`Self::store_first_attempt_aviary_slab`].
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn store_first_attempt_aviary_uncommon(
+        &mut self,
+        value: u64,
+        vm_addr: u64,
+        width: u64,
+    ) -> bool {
+        if self.cache_entry_in_slab(vm_addr).is_some() {
+            return false;
+        }
+        let Some(buf) = self.map_fast_uncommon(AccessType::Store, vm_addr, width) else {
+            return false;
+        };
+        let ptr = buf.ptr_mut();
+        unsafe {
+            match width {
+                8 => ptr::write_unaligned::<u64>(ptr.cast(), value),
+                4 => ptr::write_unaligned::<u32>(ptr.cast(), value as u32),
+                1 => *ptr.cast::<u8>() = value as u8,
+                _ => ptr::write_unaligned::<u16>(ptr.cast(), value as u16),
+            }
+        }
         true
     }
 
@@ -719,37 +1252,68 @@ impl MemoryMapping {
     #[inline(always)]
     pub fn find_region(&self, vm_addr: u64) -> Option<(usize, &MemoryRegion)> {
         debug_assert!(self.initialized);
-        // SAFETY:
-        // &mut references to the mapping cache are only created internally from methods that do not
-        // invoke each other. MemoryMapping is !Sync, so the cache reference below is guaranteed to
-        // be unique.
-        let cache = unsafe { &mut *self.cache.get() };
-        if let Some(index) = cache.find(vm_addr) {
-            // SAFETY:
-            // Cached index, we validated it before caching it. See the corresponding safety section
-            // in the miss branch.
-            Some((index, unsafe { self.regions.get_unchecked(index) }))
-        } else {
-            let mut index = 1;
-            while index <= self.region_addresses.len() {
-                // SAFETY:
-                // we start the search at index=1 and in the loop condition check
-                // for index <= len, so bound checks can be avoided
-                index = (index << 1)
-                    + unsafe { *self.region_addresses.get_unchecked(index - 1) <= vm_addr }
-                        as usize;
-            }
-            index >>= index.trailing_zeros() + 1;
-            if index == 0 {
-                return None;
-            }
-            // SAFETY:
-            // we check for index==0 above, and by construction if we get here index
-            // must be contained in region
-            index = unsafe { *self.region_index_lookup.get_unchecked(index - 1) };
-            let region = unsafe { self.regions.get_unchecked(index) };
-            cache.insert(region.vm_addr_range(), index);
-            Some((index, region))
+        let count = self.region_index.count_at_or_below(vm_addr);
+        if count == 0 {
+            return None;
+        }
+        let index = count - 1;
+        // Safety:
+        // count is at most the number of start addresses in the index, which is either 0 or the
+        // number of regions: The index is only built in new()/initialize() and regions is a boxed
+        // slice, which can not change its length.
+        Some((index, unsafe { self.regions.get_unchecked(index) }))
+    }
+
+    /// Describes the writable region which starts exactly at `vm_start` for the JIT's inline
+    /// memory accesses, as `(host address of its first byte, length in bytes)`.
+    ///
+    /// The returned range is a subset of what [`Self::map_fast`] accepts for both
+    /// [`AccessType::Load`] and [`AccessType::Store`]: every access `[vm_addr, vm_addr + n)`
+    /// inside `[vm_start, vm_start + length)` would be resolved by [`Self::find_region`] to this
+    /// very region, pass the writability check and stay inside its host buffer. A length of
+    /// zero is returned if there is no such region (missing, read-only, empty, or the mapping
+    /// is not initialized), which sends every access to the checked path.
+    ///
+    /// `index_hint` remembers where the region was found the last time.
+    #[inline]
+    pub(crate) fn direct_access_region(&self, vm_start: u64, index_hint: &mut usize) -> (u64, u64) {
+        const NONE: (u64, u64) = (0, 0);
+        if !self.initialized {
+            return NONE;
+        }
+        let regions = &self.regions;
+        let next_start = |index: usize| {
+            regions
+                .get(index.wrapping_add(1))
+                .map_or(u64::MAX, |next| next.vm_addr)
+        };
+        let mut index = *index_hint;
+        if !regions
+            .get(index)
+            .is_some_and(|region| region.vm_addr == vm_start && next_start(index) > vm_start)
+        {
+            let Some(found) = regions
+                .partition_point(|region| region.vm_addr <= vm_start)
+                .checked_sub(1)
+            else {
+                return NONE;
+            };
+            index = found;
+            *index_hint = index;
+        }
+        // Safety: both branches above leave an in bounds index
+        let region = &regions[index];
+        debug_assert_eq!(
+            self.find_region(vm_start).map(|(index, _region)| index),
+            Some(index)
+        );
+        let max_len = next_start(index).saturating_sub(vm_start);
+        match region.host {
+            HostBuffer::Mutable(host) if region.vm_addr == vm_start => (
+                host.cast::<u8>().expose_provenance() as u64,
+                (host.len() as u64).min(max_len),
+            ),
+            _ => NONE,
         }
     }
 
@@ -779,11 +1343,18 @@ impl MemoryMapping {
     /// above.
     pub unsafe fn get_regions_mut(&mut self) -> &mut [MemoryRegion] {
         self.initialized = false;
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = next_generation();
+        // The cache holds copies of the regions, which are about to change.
+        self.cache.get_mut().flush();
         &mut self.regions
     }
 
-    /// Returns the mutation generation counter of this mapping.
+    /// Identifies the state of the regions of this mapping.
+    ///
+    /// The value changes with everything which can change which host memory a guest address
+    /// maps to or whether it may be accessed: [`Self::initialize`], [`Self::replace_region`]
+    /// and [`Self::get_regions_mut`]. No two states of any two mappings in the process share a
+    /// value, thus a mapping which is replaced wholesale by another one is told apart as well.
     #[inline(always)]
     pub fn generation(&self) -> u64 {
         self.generation
@@ -812,7 +1383,7 @@ impl MemoryMapping {
             return Err(EbpfError::InvalidMemoryRegion(index));
         }
         self.regions[index] = region;
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = next_generation();
         self.cache.get_mut().flush();
         Ok(())
     }
@@ -822,7 +1393,11 @@ impl MemoryMapping {
     /// The regions must not overlap.
     pub fn initialize(&mut self) -> Result<(), EbpfError> {
         self.initialized = false;
+        self.generation = next_generation();
         self.cache.get_mut().flush();
+        // The index must never refer to more regions than there are, and is only populated once
+        // the regions are known to be sorted.
+        self.region_index.clear();
         let regions = &mut self.regions;
         regions.sort();
         for index in 1..regions.len() {
@@ -830,24 +1405,10 @@ impl MemoryMapping {
                 return Err(EbpfError::InvalidMemoryRegion(index));
             }
         }
-        self.construct_eytzinger_order(0, 0);
+        self.region_index
+            .build(self.regions.iter().map(|region| region.vm_addr));
         self.initialized = true;
         Ok(())
-    }
-
-    /// Fills `region_addresses` and `region_index_lookup`.
-    fn construct_eytzinger_order(&mut self, mut in_index: usize, out_index: usize) -> usize {
-        if out_index >= self.region_addresses.len() {
-            return in_index;
-        }
-        in_index =
-            self.construct_eytzinger_order(in_index, out_index.saturating_mul(2).saturating_add(1));
-        self.region_addresses[out_index] = self.regions[in_index].vm_addr;
-        self.region_index_lookup[out_index] = in_index;
-        self.construct_eytzinger_order(
-            in_index.saturating_add(1),
-            out_index.saturating_mul(2).saturating_add(2),
-        )
     }
 
     #[cold]
@@ -952,56 +1513,191 @@ pub fn map_with_access_violation_handler<C: ContextObject>(
     invoke_access_violation_handler_then_map(context_object, access_type, vm_addr, len)
 }
 
-/// Fast, small linear cache used to speed up unaligned memory mapping.
+/// Copy of the parts of a non-empty [MemoryRegion] which are needed to translate an access.
+// The layout is relied upon by generated code, see `CacheEntryLayout`.
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+struct MappingCacheEntry {
+    /// Start virtual address of the region
+    vm_addr: u64,
+    /// Length of the region in bytes, 0 if the entry is unused
+    len: u64,
+    /// Start host address of the region
+    host: *mut u8,
+    /// The region is writable
+    writable: bool,
+}
+
+/// The layout of the entries of the translation cache, for generated code which probes it (see
+/// [`MemoryMapping::CACHE_SETS_OFFSET`]).
+///
+/// An entry translates the access to `len` bytes at `vm_addr` if and only if, in wrapping
+/// unsigned arithmetic:
+/// - `vm_addr - *VM_ADDR < *LEN` (the entry contains the address, there is at most one such
+///   entry in a set unless a region got cached twice, in which case the first one counts),
+/// - `len <= *LEN - (vm_addr - *VM_ADDR)` (the access ends inside of the region, `*LEN` is at
+///   most `isize::MAX`) and
+/// - `*WRITABLE != 0` if the access is a store.
+///
+/// The host address then is `*HOST + (vm_addr - *VM_ADDR)`. An access to an address which an
+/// entry contains but does not translate fails its first attempt.
+#[cfg(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64"))]
+pub(crate) struct CacheEntryLayout;
+
+#[cfg(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64"))]
+impl CacheEntryLayout {
+    /// Size of an entry in bytes
+    pub(crate) const SIZE: usize = mem::size_of::<MappingCacheEntry>();
+    /// Offset of the start virtual address of the region, a `u64`
+    pub(crate) const VM_ADDR: usize = mem::offset_of!(MappingCacheEntry, vm_addr);
+    /// Offset of the length of the region in bytes, a `u64` which is zero for an unused entry
+    pub(crate) const LEN: usize = mem::offset_of!(MappingCacheEntry, len);
+    /// Offset of the start host address of the region
+    pub(crate) const HOST: usize = mem::offset_of!(MappingCacheEntry, host);
+    /// Offset of the byte which is non-zero if the region is writable
+    pub(crate) const WRITABLE: usize = mem::offset_of!(MappingCacheEntry, writable);
+}
+
+impl MappingCacheEntry {
+    /// An entry which does not match any address
+    const EMPTY: Self = Self {
+        vm_addr: 0,
+        len: 0,
+        host: ptr::null_mut(),
+        writable: false,
+    };
+
+    #[inline(always)]
+    fn new(region: &MemoryRegion) -> Self {
+        let (host, len, writable) = match region.host {
+            HostBuffer::Immutable(host) => (host.cast::<u8>().cast_mut(), host.len(), false),
+            HostBuffer::Mutable(host) => (host.cast::<u8>(), host.len(), true),
+        };
+        Self {
+            vm_addr: region.vm_addr,
+            len: len as u64,
+            host,
+            writable,
+        }
+    }
+
+    /// `false` if the region is longer than any host memory can be (which must never be
+    /// accessed anyway), so that adding the length of an access to an offset into a cached
+    /// region does not wrap.
+    #[inline(always)]
+    fn is_cacheable(&self) -> bool {
+        self.len <= isize::MAX as u64
+    }
+
+    /// `true` if `vm_addr` is inside of the cached region.
+    #[inline(always)]
+    fn contains(&self, vm_addr: u64) -> bool {
+        vm_addr.wrapping_sub(self.vm_addr) < self.len
+    }
+
+    /// Same as [`MemoryRegion::map_fast`] of the cached region.
+    ///
+    /// `vm_addr` must be inside of the cached region, see [`Self::contains`].
+    #[allow(clippy::arithmetic_side_effects)]
+    #[inline(always)]
+    fn map_fast(&self, access_type: AccessType, vm_addr: u64, len: u64) -> Option<HostBuffer> {
+        debug_assert!(self.contains(vm_addr));
+        let begin_offset = vm_addr.wrapping_sub(self.vm_addr);
+        // begin_offset < self.len, so this neither overflows nor does begin_offset + len if the
+        // access is in bounds.
+        if len > self.len - begin_offset || (access_type == AccessType::Store && !self.writable) {
+            return None;
+        }
+        // Safety:
+        // Same contract as in HostBuffer::get(): begin_offset..begin_offset + len was checked to
+        // be within the host buffer of the region.
+        let host = unsafe { self.host.add(begin_offset as usize) };
+        Some(if self.writable {
+            HostBuffer::Mutable(ptr::slice_from_raw_parts_mut(host, len as usize))
+        } else {
+            HostBuffer::Immutable(ptr::slice_from_raw_parts(host, len as usize))
+        })
+    }
+}
+
+/// Small set associative cache used to speed up unaligned memory mapping.
+///
+/// The set of an address is selected by the low bits of its 8 KiB chunk number. That spreads the
+/// many regions of the input section (a few for every account) over the sets, so that more of
+/// them stay cached than a set has ways: a set only has to hold the regions which are accessed
+/// in the chunks that select it. The rodata, stack and heap sections share the sets with the
+/// input section and with each other.
+// The layout is relied upon by generated code, see `MemoryMapping::CACHE_SETS_OFFSET`.
 #[derive(Debug)]
+#[repr(C)]
 struct MappingCache {
     // The cached entries.
-    entries: [(Range<u64>, usize); MappingCache::SIZE],
-    // Index of the last accessed memory region.
+    sets: [[MappingCacheEntry; MappingCache::WAYS]; MappingCache::SETS],
+    // The way of every set which is replaced by the next insertion.
     //
-    // New entries are written backwards, so that find() can always scan
-    // forward which is faster.
-    head: usize,
+    // Sets are filled front to back, so that find() can always scan forward and sets which only
+    // ever hold one region (such as the stack and the heap) hit on the first comparison.
+    victims: [u8; MappingCache::SETS],
 }
 
 impl MappingCache {
-    // must be a power of two
-    const SIZE: usize = 4;
+    // both must be a power of two
+    const SETS: usize = 16;
+    const WAYS: usize = 4;
+    // A chunk is 8 KiB. That is less than the distance between the data of two accounts (which
+    // have 10 KiB of spare room for the data to grow into in between), but large enough for
+    // a region to be accessed in few chunks, as it gets cached in the set of each one of them.
+    const CHUNK_SHIFT: u32 = 13;
 
     fn new() -> MappingCache {
         MappingCache {
-            entries: array::from_fn(|_| (0..0, 0)),
-            head: 0,
+            sets: [[MappingCacheEntry::EMPTY; MappingCache::WAYS]; MappingCache::SETS],
+            victims: [0; MappingCache::SETS],
         }
     }
 
-    #[inline]
-    fn find(&self, vm_addr: u64) -> Option<usize> {
-        for i in 0..Self::SIZE {
-            let index = self.head.wrapping_add(i) % Self::SIZE;
-            // Safety:
-            // index is guaranteed to be between 0..Self::SIZE
-            let (vm_range, region_index) = unsafe { self.entries.get_unchecked(index) };
-            if vm_range.contains(&vm_addr) {
-                return Some(*region_index);
-            }
-        }
-
-        None
+    #[inline(always)]
+    fn set_index(vm_addr: u64) -> usize {
+        (vm_addr >> Self::CHUNK_SHIFT) as usize % Self::SETS
     }
 
-    #[inline]
-    fn insert(&mut self, vm_range: Range<u64>, region_index: usize) {
-        self.head = self.head.wrapping_sub(1) % Self::SIZE;
+    /// Returns the entry of the region which contains `vm_addr`.
+    #[inline(always)]
+    fn find(&self, vm_addr: u64) -> Option<&MappingCacheEntry> {
         // Safety:
-        // self.head is guaranteed to be between 0..Self::SIZE
-        unsafe { *self.entries.get_unchecked_mut(self.head) = (vm_range, region_index) };
+        // set_index() is guaranteed to be between 0..Self::SETS
+        let set = unsafe { self.sets.get_unchecked(Self::set_index(vm_addr)) };
+        set.iter().find(|entry| entry.contains(vm_addr))
+    }
+
+    /// Inserts the entry of the region which contains `vm_addr`, evicting the least recently
+    /// inserted entry of its set.
+    ///
+    /// `vm_addr` must not be in the cache already.
+    #[inline(always)]
+    fn insert(&mut self, vm_addr: u64, entry: MappingCacheEntry) {
+        const _: () = assert!(MappingCache::WAYS.is_power_of_two() && MappingCache::WAYS <= 128);
+        debug_assert!(entry.contains(vm_addr) && entry.is_cacheable());
+        // A region which spans multiple chunks is cached in the set of every chunk it is
+        // accessed in, find() only looks into the set of the accessed address.
+        let set_index = Self::set_index(vm_addr);
+        // Safety:
+        // set_index is guaranteed to be between 0..Self::SETS and
+        // victim is guaranteed to be between 0..Self::WAYS
+        unsafe {
+            let victim = self.victims.get_unchecked_mut(set_index);
+            *self
+                .sets
+                .get_unchecked_mut(set_index)
+                .get_unchecked_mut(*victim as usize) = entry;
+            *victim = victim.wrapping_add(1) & (Self::WAYS as u8).wrapping_sub(1);
+        }
     }
 
     #[inline]
     fn flush(&mut self) {
-        self.entries = array::from_fn(|_| (0..0, 0));
-        self.head = 0;
+        self.sets = [[MappingCacheEntry::EMPTY; MappingCache::WAYS]; MappingCache::SETS];
+        self.victims = [0; MappingCache::SETS];
     }
 }
 
@@ -1018,59 +1714,38 @@ mod test {
     #[test]
     fn test_mapping_cache() {
         let mut cache = MappingCache::new();
-        assert_eq!(cache.find(0), None);
+        assert!(cache.find(0).is_none());
 
-        let mut ranges = vec![10u64..20, 20..30, 30..40, 40..50];
-        for (region, range) in ranges.iter().cloned().enumerate() {
-            cache.insert(range, region);
+        let mut bufs: Vec<[u8; 10]> = vec![[0; 10]; 5];
+        let ranges = [10u64..20, 20..30, 30..40, 40..50];
+        for (i, range) in ranges.iter().enumerate() {
+            let region = MemoryRegion::new(&raw mut bufs[i][..], range.start);
+            cache.insert(range.start, MappingCacheEntry::new(&region));
         }
-        for (region, range) in ranges.iter().enumerate() {
-            if region > 0 {
-                assert_eq!(cache.find(range.start - 1), Some(region - 1));
-            } else {
-                assert_eq!(cache.find(range.start - 1), None);
-            }
-            assert_eq!(cache.find(range.start), Some(region));
-            assert_eq!(cache.find(range.start + 1), Some(region));
-            assert_eq!(cache.find(range.end - 1), Some(region));
-            if region < 3 {
-                assert_eq!(cache.find(range.end), Some(region + 1));
-            } else {
-                assert_eq!(cache.find(range.end), None);
+        for (i, range) in ranges.iter().enumerate() {
+            assert_eq!(cache.find(range.start).map(|e| e.vm_addr), Some(range.start));
+            assert_eq!(cache.find(range.end - 1).map(|e| e.vm_addr), Some(range.start));
+            if i == 3 {
+                assert!(cache.find(range.end).is_none());
             }
         }
-
-        cache.insert(50..60, 4);
-        ranges.push(50..60);
-        for (region, range) in ranges.iter().enumerate() {
-            if region == 0 {
-                assert_eq!(cache.find(range.start), None);
-                continue;
-            }
-            if region > 1 {
-                assert_eq!(cache.find(range.start - 1), Some(region - 1));
-            } else {
-                assert_eq!(cache.find(range.start - 1), None);
-            }
-            assert_eq!(cache.find(range.start), Some(region));
-            assert_eq!(cache.find(range.start + 1), Some(region));
-            assert_eq!(cache.find(range.end - 1), Some(region));
-            if region < 4 {
-                assert_eq!(cache.find(range.end), Some(region + 1));
-            } else {
-                assert_eq!(cache.find(range.end), None);
-            }
-        }
+        let region4 = MemoryRegion::new(&raw mut bufs[4][..], 50);
+        cache.insert(50, MappingCacheEntry::new(&region4));
+        // Way 0 (10..20) was evicted by 50..60
+        assert!(cache.find(10).is_none());
+        assert_eq!(cache.find(50).map(|e| e.vm_addr), Some(50));
     }
 
     #[test]
     fn test_mapping_cache_flush() {
         let mut cache = MappingCache::new();
-        assert_eq!(cache.find(0), None);
-        cache.insert(0..10, 0);
-        assert_eq!(cache.find(0), Some(0));
+        assert!(cache.find(0).is_none());
+        let mut buf = [0u8; 10];
+        let region = MemoryRegion::new(&raw mut buf[..], 0);
+        cache.insert(0, MappingCacheEntry::new(&region));
+        assert!(cache.find(0).is_some());
         cache.flush();
-        assert_eq!(cache.find(0), None);
+        assert!(cache.find(0).is_none());
     }
 
     #[test]

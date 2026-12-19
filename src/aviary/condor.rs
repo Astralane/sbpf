@@ -16,13 +16,12 @@
 
 use super::peregrine;
 
-use crate::{
-    aligned_memory::Pod,
+use     crate::{
     ebpf,
     elf::Executable,
     error::{EbpfError, ProgramResult},
     memory_region::HostBuffer,
-    program::{BuiltinFunction, SBPFVersion},
+    program::SBPFVersion,
     vm::{ContextObject, EbpfVm},
 };
 use std::{
@@ -40,10 +39,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Maximum number of virtual address space buckets indexed by `vaddr >> 32`.
-pub const CONDOR_MAX_REGIONS: usize = 8;
-/// Direct-mapped software TLB size (power of 2, indexed by `(vaddr >> 13) & 7`).
-pub const CONDOR_TLB_ENTRIES: usize = 8;
+/// Maximum number of canonical virtual address space buckets indexed by `vaddr >> 32` (0..5:
+/// rodata, bytecode, stack, heap, input0). Multi-region direct-mapped accounts miss bucket 4 and
+/// hit `MemoryMapping::cache` (16 sets x 4 ways) probed inline in LLVM IR.
+pub const CONDOR_MAX_REGIONS: usize = 5;
 
 /// Exit codes returned by compiled Condor functions.
 pub const EXIT_OK: i32 = 0;
@@ -63,7 +62,10 @@ const SLOT_COMPILING: u8 = 3;
 
 static CONDOR_ENABLED: AtomicBool = AtomicBool::new(false);
 pub(crate) static TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(true);
-static PROMOTE_CU_THRESHOLD: AtomicU64 = AtomicU64::new(5_000_000);
+/// Base Tier-0 -> Tier-1 CU threshold. Effective threshold is
+/// `max(PROMOTE_CU_THRESHOLD, sbpf_insns * PROMOTE_CU_PER_INSN)` (V8 `ScaleInterruptBudget`-style).
+static PROMOTE_CU_THRESHOLD: AtomicU64 = AtomicU64::new(2_000_000);
+static PROMOTE_CU_PER_INSN: AtomicU64 = AtomicU64::new(100);
 static PROMOTE_CALLS_THRESHOLD: AtomicU64 = AtomicU64::new(u64::MAX);
 pub(crate) static COMPILE_TIMEOUT_MS: AtomicU64 = AtomicU64::new(30_000);
 
@@ -85,6 +87,14 @@ pub fn is_enabled() -> bool {
 /// Configure Tier 0 -> Tier 1 promotion CU threshold.
 pub fn set_promote_cu(cu_threshold: u64) {
     PROMOTE_CU_THRESHOLD.store(cu_threshold, Ordering::Relaxed);
+    if cu_threshold < 1_000_000 {
+        PROMOTE_CU_PER_INSN.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Configure Tier 0 -> Tier 1 size-scaled CU-per-sBPF-instruction factor (`0` disables scaling).
+pub fn set_promote_cu_per_insn(cu_per_insn: u64) {
+    PROMOTE_CU_PER_INSN.store(cu_per_insn, Ordering::Relaxed);
 }
 
 /// Configure Tier 0 -> Tier 1 promotion call count threshold.
@@ -95,6 +105,9 @@ pub fn set_promote_calls(calls_threshold: u64) {
 /// Configure Tier 0 -> Tier 1 promotion thresholds (CU threshold and/or call threshold).
 pub fn set_promotion_thresholds(cu_threshold: u64, calls_threshold: u64) {
     PROMOTE_CU_THRESHOLD.store(cu_threshold, Ordering::Relaxed);
+    if cu_threshold < 1_000_000 {
+        PROMOTE_CU_PER_INSN.store(0, Ordering::Relaxed);
+    }
     PROMOTE_CALLS_THRESHOLD.store(calls_threshold, Ordering::Relaxed);
 }
 
@@ -161,10 +174,21 @@ pub fn set_compile_timeout_ms(timeout_ms: u64) {
     COMPILE_TIMEOUT_MS.store(timeout_ms, Ordering::Relaxed);
 }
 
+static FORCE_SLOW_MMU_FAST: AtomicBool = AtomicBool::new(false);
+
 #[inline(always)]
 fn force_slow_mmu() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
-    *FLAG.get_or_init(|| std::env::var("CONDOR_FORCE_SLOW_MMU").is_ok())
+    *FLAG.get_or_init(|| {
+        let v = std::env::var("CONDOR_FORCE_SLOW_MMU").is_ok();
+        FORCE_SLOW_MMU_FAST.store(v, Ordering::Relaxed);
+        v
+    })
+}
+
+#[inline(always)]
+fn force_slow_mmu_fast() -> bool {
+    FORCE_SLOW_MMU_FAST.load(Ordering::Relaxed)
 }
 
 #[inline(always)]
@@ -304,18 +328,46 @@ pub fn reset_telemetry() {
     guard.clear();
 }
 
-/// Per-`Executable` Condor state (Tier 0 heat counters + Tier 1 compiled artifact).
+/// Cache-line-aligned wrapper to prevent cross-core false sharing between read-mostly
+/// dispatch pointers and mutable telemetry/heat counters.
+#[repr(C, align(64))]
 #[derive(Debug)]
-pub struct CondorSlot {
+pub(crate) struct CachePadded<T>(pub(crate) T);
+
+impl<T> std::ops::Deref for CachePadded<T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for CachePadded<T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+#[derive(Debug)]
+struct CondorCounters {
     state: AtomicU8,
     cum_cu: AtomicU64,
     calls: AtomicU64,
     condor_calls: AtomicU64,
     condor_cu: AtomicU64,
-    compiled_ptr: AtomicPtr<CondorCompiled>,
-    compiled: Mutex<Option<Arc<CondorCompiled>>>,
+}
+
+/// Per-`Executable` Condor state (Tier 0 heat counters + Tier 1 compiled artifact).
+/// Read-mostly dispatch pointers (`compiled_ptr` and `peregrine` hot line) are
+/// cache-line-isolated from mutable atomic counters to prevent cross-core MESI bounce.
+#[derive(Debug)]
+pub struct CondorSlot {
+    compiled_ptr: CachePadded<AtomicPtr<CondorCompiled>>,
     /// Peregrine Tier 2 speculative specialization slot.
     pub peregrine: peregrine::PeregrineSlot,
+    counters: CachePadded<CondorCounters>,
+    compiled: Mutex<Option<Arc<CondorCompiled>>>,
 }
 
 impl Default for CondorSlot {
@@ -327,26 +379,29 @@ impl Default for CondorSlot {
 impl CondorSlot {
     pub fn new() -> Self {
         Self {
-            state: AtomicU8::new(SLOT_COLD),
-            cum_cu: AtomicU64::new(0),
-            calls: AtomicU64::new(0),
-            condor_calls: AtomicU64::new(0),
-            condor_cu: AtomicU64::new(0),
-            compiled_ptr: AtomicPtr::new(std::ptr::null_mut()),
-            compiled: Mutex::new(None),
+            compiled_ptr: CachePadded(AtomicPtr::new(std::ptr::null_mut())),
             peregrine: peregrine::PeregrineSlot::new(),
+            counters: CachePadded(CondorCounters {
+                state: AtomicU8::new(SLOT_COLD),
+                cum_cu: AtomicU64::new(0),
+                calls: AtomicU64::new(0),
+                condor_calls: AtomicU64::new(0),
+                condor_cu: AtomicU64::new(0),
+            }),
+            compiled: Mutex::new(None),
         }
     }
 
     /// Clear compiled Tier 1 + Tier 2 artifacts and reset heat counters back to cold Tier 0.
     pub fn reset(&self) {
         self.peregrine.reset();
-        self.compiled_ptr.store(std::ptr::null_mut(), Ordering::Release);
-        self.state.store(SLOT_COLD, Ordering::Release);
-        self.cum_cu.store(0, Ordering::Relaxed);
-        self.calls.store(0, Ordering::Relaxed);
-        self.condor_calls.store(0, Ordering::Relaxed);
-        self.condor_cu.store(0, Ordering::Relaxed);
+        self.compiled_ptr
+            .store(std::ptr::null_mut(), Ordering::Release);
+        self.counters.state.store(SLOT_COLD, Ordering::Release);
+        self.counters.cum_cu.store(0, Ordering::Relaxed);
+        self.counters.calls.store(0, Ordering::Relaxed);
+        self.counters.condor_calls.store(0, Ordering::Relaxed);
+        self.counters.condor_cu.store(0, Ordering::Relaxed);
         let mut guard = self.compiled.lock().unwrap_or_else(|e| e.into_inner());
         *guard = None;
     }
@@ -365,12 +420,33 @@ impl CondorSlot {
 
     #[inline(always)]
     pub fn is_ready(&self) -> bool {
-        self.state.load(Ordering::Acquire) == SLOT_READY
+        self.counters.state.load(Ordering::Acquire) == SLOT_READY
+    }
+
+    #[inline(always)]
+    pub(crate) fn live_cum_cu(&self) -> u64 {
+        self.counters.cum_cu.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    pub(crate) fn live_condor_cu(&self) -> u64 {
+        self.counters.condor_cu.load(Ordering::Relaxed)
+    }
+
+    /// Called if a queued Tier-1 job is displaced by a higher-ROI job before compilation starts.
+    #[inline]
+    pub(crate) fn revert_queued_to_cold(&self) {
+        let _ = self.counters.state.compare_exchange(
+            SLOT_COMPILING,
+            SLOT_COLD,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
     }
 
     #[inline(always)]
     pub fn get_compiled(&self) -> Option<Arc<CondorCompiled>> {
-        if self.state.load(Ordering::Acquire) != SLOT_READY {
+        if self.counters.state.load(Ordering::Acquire) != SLOT_READY {
             return None;
         }
         let guard = self.compiled.lock().unwrap_or_else(|e| e.into_inner());
@@ -385,8 +461,8 @@ impl CondorSlot {
         _total_ms: u64,
     ) {
         if TELEMETRY_ENABLED.load(Ordering::Relaxed) {
-            let calls = self.calls.load(Ordering::Relaxed);
-            let cum_cu = self.cum_cu.load(Ordering::Relaxed);
+            let calls = self.counters.calls.load(Ordering::Relaxed);
+            let cum_cu = self.counters.cum_cu.load(Ordering::Relaxed);
             if let Ok(mut map) = telemetry_map().lock() {
                 if let Some(entry) = map.get_mut(&exec_ptr) {
                     entry.promoted = true;
@@ -404,16 +480,22 @@ impl CondorSlot {
                 }
             }
         }
+        if compiled.budget_counted {
+            super::record_code_bytes_added(compiled.text_bytes);
+        }
         let mut guard = self.compiled.lock().unwrap_or_else(|e| e.into_inner());
         let arc = Arc::new(compiled);
         let raw = Arc::as_ptr(&arc) as *mut CondorCompiled;
         *guard = Some(arc);
         self.compiled_ptr.store(raw, Ordering::Release);
-        self.state.store(SLOT_READY, Ordering::Release);
+        self.counters.state.store(SLOT_READY, Ordering::Release);
     }
 
     /// Mark Tier-1 compilation as permanently failed for this executable.
     pub(crate) fn mark_failed(&self, exec_ptr: usize, err: &str) {
+        if std::env::var("CONDOR_DIAG").is_ok() {
+            eprintln!("[CONDOR] Tier 1 compile failed: {}", err);
+        }
         if TELEMETRY_ENABLED.load(Ordering::Relaxed) {
             if let Ok(mut map) = telemetry_map().lock() {
                 if let Some(entry) = map.get_mut(&exec_ptr) {
@@ -421,18 +503,38 @@ impl CondorSlot {
                 }
             }
         }
-        self.state.store(SLOT_FAILED, Ordering::Release);
+        self.counters.state.store(SLOT_FAILED, Ordering::Release);
     }
 
-    /// Record a Tier 1 Condor execution.
+    /// Record a Tier 1 Condor execution (thread-local batched every 64 calls to avoid
+    /// hot-path `lock xadd` and cross-core cacheline bouncing).
     #[inline(always)]
     pub fn record_condor_run(&self, exec_ptr: usize, cu: u64) {
         if !TELEMETRY_ENABLED.load(Ordering::Relaxed) {
             return;
         }
-        let c_calls = self.condor_calls.fetch_add(1, Ordering::Relaxed) + 1;
-        let c_cu = self.condor_cu.fetch_add(cu, Ordering::Relaxed) + cu;
-        if (c_calls & 0x3f) == 0 {
+        thread_local! {
+            static TL_CONDOR_TEL: std::cell::Cell<(usize, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
+        }
+        let flush = TL_CONDOR_TEL.with(|cell| {
+            let (ep, cnt, sum_cu) = cell.get();
+            if ep == exec_ptr || cnt == 0 {
+                let nc = cnt + 1;
+                let ncu = sum_cu.wrapping_add(cu);
+                if nc >= 64 {
+                    cell.set((exec_ptr, 0, 0));
+                    Some((nc, ncu))
+                } else {
+                    cell.set((exec_ptr, nc, ncu));
+                    None
+                }
+            } else {
+                Some((1, cu))
+            }
+        });
+        if let Some((dc, dcu)) = flush {
+            let c_calls = self.counters.condor_calls.fetch_add(dc, Ordering::Relaxed) + dc;
+            let c_cu = self.counters.condor_cu.fetch_add(dcu, Ordering::Relaxed) + dcu;
             if let Ok(mut map) = telemetry_map().try_lock() {
                 if let Some(entry) = map.get_mut(&exec_ptr) {
                     entry.condor_calls = c_calls;
@@ -450,20 +552,23 @@ impl CondorSlot {
         cu: u64,
     ) {
         let track_tel = TELEMETRY_ENABLED.load(Ordering::Relaxed);
-        let state = slot.state.load(Ordering::Acquire);
-        if !track_tel && state != SLOT_COLD {
+        let state = slot.counters.state.load(Ordering::Acquire);
+        // Keep tracking `cum_cu` while COLD or queued/COMPILING so live ROI priority
+        // ("front-running", V8-style) always reflects current mainnet CU demand.
+        if !track_tel && state != SLOT_COLD && state != SLOT_COMPILING {
             return;
         }
-        let calls = slot.calls.fetch_add(1, Ordering::Relaxed) + 1;
-        let cum_cu = slot.cum_cu.fetch_add(cu, Ordering::Relaxed) + cu;
+        let calls = slot.counters.calls.fetch_add(1, Ordering::Relaxed) + 1;
+        let cum_cu = slot.counters.cum_cu.fetch_add(cu, Ordering::Relaxed) + cu;
         let exec_ptr = std::ptr::from_ref(executable) as usize;
+        let sbpf_insns = (executable.get_text_bytes().1.len() / ebpf::INSN_SIZE).max(1) as u64;
 
         if track_tel && (calls == 1 || (calls & 0x3f) == 0) {
             if let Ok(mut map) = telemetry_map().try_lock() {
                 let entry = map.entry(exec_ptr).or_insert_with(|| ProgramTelemetry {
                     executable_ptr: exec_ptr,
                     sbpf_version: executable.get_sbpf_version(),
-                    sbpf_insns: executable.get_text_bytes().1.len() / ebpf::INSN_SIZE,
+                    sbpf_insns: sbpf_insns as usize,
                     num_functions: 0,
                     non_escaping_funcs: 0,
                     direct_stack_ops: 0,
@@ -490,14 +595,25 @@ impl CondorSlot {
         if state != SLOT_COLD {
             return;
         }
-        let cu_thresh = PROMOTE_CU_THRESHOLD.load(Ordering::Relaxed);
+        let base_cu_thresh = PROMOTE_CU_THRESHOLD.load(Ordering::Relaxed);
+        let cu_per_insn = PROMOTE_CU_PER_INSN.load(Ordering::Relaxed);
+        // V8-style size-scaled interrupt budget: larger programs must prove proportionally
+        // higher CU demand before claiming an LLVM compile slot.
+        let effective_cu_thresh = base_cu_thresh.max(sbpf_insns.saturating_mul(cu_per_insn));
         let calls_thresh = PROMOTE_CALLS_THRESHOLD.load(Ordering::Relaxed);
-        if cum_cu < cu_thresh && calls < calls_thresh {
+        if cum_cu < effective_cu_thresh && calls < calls_thresh {
+            return;
+        }
+
+        // Fast pre-check before taking CAS/snapshot: if code budget is temporarily full,
+        // stay SLOT_COLD (NEVER permanently SLOT_FAILED!) and retry periodically as memory frees.
+        if !super::has_code_byte_headroom() {
             return;
         }
 
         // Atomically claim compilation so only one thread lifts/enqueues.
         if slot
+            .counters
             .state
             .compare_exchange(
                 SLOT_COLD,
@@ -511,27 +627,29 @@ impl CondorSlot {
         }
 
         if !super::try_claim_t1_budget() {
-            // Budget full; leave as FAILED so we don't spin trying to promote cold programs.
-            slot.state.store(SLOT_FAILED, Ordering::Release);
+            // Budget temporarily full — revert to SLOT_COLD (V8-style: retry later, never permanent lockout).
+            slot.counters.state.store(SLOT_COLD, Ordering::Release);
             return;
         }
 
         let snapshot = ProgramSnapshot::from_executable(executable);
         if super::config().async_compile {
             if !super::submit_tier1(exec_ptr, Arc::clone(slot), snapshot) {
-                // Queue temporarily full — revert to COLD so we retry later.
+                // Queue temporarily full with strictly higher-ROI jobs — revert to COLD so we retry later.
                 super::release_t1_budget();
-                slot.state.store(SLOT_COLD, Ordering::Release);
+                slot.counters.state.store(SLOT_COLD, Ordering::Release);
             }
             return;
         }
 
         let t0 = Instant::now();
         match compile_snapshot(&snapshot) {
-            Ok(compiled) => {
+            Ok(mut compiled) => {
+                compiled.budget_counted = true;
                 slot.publish_compiled(exec_ptr, compiled, t0.elapsed().as_millis() as u64);
             }
             Err(err) => {
+                super::release_t1_budget();
                 slot.mark_failed(exec_ptr, &err);
             }
         }
@@ -567,84 +685,67 @@ pub type SlowStoreFn = extern "C" fn(
     width: u64,
     cu_rem: i64,
 ) -> i32;
-pub type CondorSyscallFn = extern "C" fn(
-    ctx: *mut CondorCtx,
-    syscall_idx: u32,
-    r1: u64,
-    r2: u64,
-    r3: u64,
-    r4: u64,
-    r5: u64,
-    cu_rem: i64,
-) -> i32;
+pub type ResyncFn = extern "C" fn(ctx: *mut CondorCtx);
 
 /// Runtime context passed as the sole pointer argument to `condor_entry`.
+/// Compact layout: `regions[0..5]` at offset 0 keeps `rodata`/`stack`/`heap` within x86-64
+/// 1-byte `disp8` addressing (`0..128`), `regions[4]` shares CL2 (`128..192`) with the 4
+/// hottest execution scalars (`memory_ptr`, `cu_rem`, `r0_out`, `r10_init`), syscall scalars
+/// sit in CL3 (`192..224`), cold function pointers follow, and `ret_regs`/`extra_in` are
+/// uninitialized on entry (`MaybeUninit`).
 #[repr(C)]
 pub struct CondorCtx {
-    /// 0: Fast flat region table indexed by `vaddr >> 32`.
+    /// 0 (+0..160): Fast flat region table indexed by `vaddr >> 32` (slabs 0..5).
+    /// In direct-mapped mode, `regions[4]` also acts as a dynamic MRU bucket-4 account cache.
     pub regions: [CondorRegion; CONDOR_MAX_REGIONS],
-    /// 1: Direct-mapped 8-entry software TLB indexed by `(vaddr >> 13) & 7`.
-    pub tlb: [CondorRegion; CONDOR_TLB_ENTRIES],
-    /// 2: Remaining compute units (`cu_rem`).
+    /// 1 (+160): Active `MemoryMapping` pointer for inline 16x4 cache probing & generation check.
+    pub memory_ptr: *mut u8,
+    /// 2 (+168): Remaining compute units (`cu_rem`).
     pub cu_rem: i64,
-    /// 3: Return register `r0` on exit or syscall return.
+    /// 3 (+176): Return register `r0` on exit.
     pub r0_out: u64,
-    /// 4: Final exit code (`EXIT_*`).
-    pub exit_code: i32,
-    /// 5: Padding.
-    pub _pad: i32,
-    /// 6: Initial virtual frame pointer `r10`.
+    /// 4 (+184): Initial virtual frame pointer `r10`.
     pub r10_init: u64,
-    /// 7: Host base of VM stack buffer (`0` if unavailable).
-    pub stack_host_base: u64,
-    /// 8: Per-frame host stack size (4096).
-    pub stack_frame_size: u64,
-    /// 9: Per-call virtual `r10` bump (8192 for v0 gapped, 4096 for v3, 0 for v1/v2).
-    pub stack_frame_bump: u64,
-    /// 10: Maximum call depth.
-    pub max_call_depth: u64,
-    /// 11: Slow-path load trampoline.
+    /// 5 (+192): Raw pointer to `EbpfVm<C>` for direct inline `BuiltinFunction` syscalls & slow paths.
+    pub vm_ptr: *mut u8,
+    /// 6 (+200): Precomputed `vm.encrypted_host_address().0` for direct `BuiltinFunction` syscalls.
+    pub encrypted_vm: u64,
+    /// 7 (+208): Pointer to resolved syscall function-pointer table (`*const usize`).
+    pub syscalls_ptr: *const usize,
+    /// 8 (+216): Cached `MemoryMapping::generation()` for inline post-syscall resync check.
+    pub mem_gen: u64,
+    /// 9 (+224): Slow-path load trampoline.
     pub slow_load_fn: SlowLoadFn,
-    /// 12: Slow-path store trampoline.
+    /// 10 (+232): Slow-path store trampoline.
     pub slow_store_fn: SlowStoreFn,
-    /// 13: Direct syscall trampoline.
-    pub syscall_fn: CondorSyscallFn,
-    /// 14: Opaque pointer to `CondorRunState<C>`.
-    pub user_data: *mut c_void,
-    /// 15: Multi-register return slots (`r1..r5` -> indices `0..5`).
-    pub ret_regs: [u64; 5],
-    /// 16: Rare extra input registers (`r0, r6, r7, r8, r9` -> indices `0..5`).
-    pub extra_in: [u64; 5],
-    /// 17: Tier 1 `@sbpf_fn_*` pointer table (for Peregrine Tier 2 cold calls).
+    /// 11 (+240): Cold post-syscall region resync callback (called only if `generation` changed).
+    pub resync_fn: ResyncFn,
+    /// 12 (+248): Tier 1 `@sbpf_fn_*` pointer table (for Peregrine Tier 2 cold calls).
     pub tier1_fn_ptrs: *const *const c_void,
-    /// 18: Tier 1 `@condor_call_reg` function pointer (for Peregrine Tier 2 unseen `CALL_REG`).
+    /// 13 (+256): Tier 1 `@condor_call_reg` function pointer (for Peregrine Tier 2 unseen `CALL_REG`).
     pub tier1_call_reg_fn: *const c_void,
-}
-
-struct CondorRunState<'a, 'b, C: ContextObject> {
-    vm: &'a mut EbpfVm<'b, C>,
-    syscalls: &'a [usize],
-    mem_gen: u64,
-}
-
-#[inline(always)]
-fn tlb_slot(vaddr: u64) -> usize {
-    ((vaddr >> 13) as usize) & (CONDOR_TLB_ENTRIES - 1)
+    /// 14 (+264): Multi-register return slots (`r1..r5` -> indices `0..5`).
+    pub ret_regs: [u64; 5],
+    /// 15 (+304): Rare extra input registers (`r0, r6, r7, r8, r9` -> indices `0..5`).
+    pub extra_in: [u64; 5],
 }
 
 #[inline(always)]
-fn populate_regions_and_tlb<C: ContextObject>(
+fn populate_regions_fast<C: ContextObject>(
     ctx: &mut CondorCtx,
     vm: &mut EbpfVm<C>,
     stack_needed: u64,
-) -> u64 {
-    let mut stack_host_base = 0u64;
+) -> bool {
     if force_slow_mmu() {
-        return 0;
+        return stack_needed == 0;
     }
 
     let regions = vm.memory().get_regions();
-    for r in regions {
+    let mut stack_found = false;
+    // O(1) fast path: inspect at most the first `CONDOR_MAX_REGIONS` (5) canonical slabs
+    // instead of scanning 60+ Agave 5.0 direct-mapped account regions on every call!
+    let check_n = regions.len().min(CONDOR_MAX_REGIONS);
+    for r in &regions[..check_n] {
         let len = r.len() as u64;
         if len == 0 {
             continue;
@@ -652,58 +753,81 @@ fn populate_regions_and_tlb<C: ContextObject>(
         let range = r.vm_addr_range();
         let b0 = (range.start >> 32) as usize;
         let b1 = ((range.end.saturating_sub(1)) >> 32) as usize;
-        let (host_addr, len_w) = match r.host_buffer() {
-            HostBuffer::Mutable(p) => (p.addr() as u64, len),
-            HostBuffer::Immutable(p) => (p.addr() as u64, 0),
-        };
-        if stack_needed != 0
-            && range.start == ebpf::MM_STACK_START
-            && len >= stack_needed
-            && len_w != 0
-        {
-            stack_host_base = host_addr;
+        if b0 != b1 || b0 >= CONDOR_MAX_REGIONS {
+            continue;
         }
-        let entry = CondorRegion {
-            vm_start: range.start,
-            len_r: len,
-            len_w,
-            host_addr,
-        };
         let canonical_start_ok = match b0 {
             2 => range.start == ebpf::MM_STACK_START,
             3 => range.start == ebpf::MM_HEAP_START,
             4 => range.start == ebpf::MM_INPUT_START,
             _ => true,
         };
-        if b0 == b1 && b0 < CONDOR_MAX_REGIONS && canonical_start_ok && ctx.regions[b0].len_r == 0 {
-            ctx.regions[b0] = entry;
-        } else {
-            ctx.tlb[tlb_slot(range.start)] = entry;
+        if !canonical_start_ok || ctx.regions[b0].len_r != 0 {
+            continue;
+        }
+        let (host_addr, len_w) = match r.host_buffer() {
+            HostBuffer::Mutable(p) => (p.addr() as u64, len),
+            HostBuffer::Immutable(p) => (p.addr() as u64, 0),
+        };
+        if stack_needed != 0 && b0 == 2 && len >= stack_needed && len_w != 0 {
+            stack_found = true;
+        }
+        ctx.regions[b0] = CondorRegion {
+            vm_start: range.start,
+            len_r: len,
+            len_w,
+            host_addr,
+        };
+    }
+    // Rare fallback if a custom layout placed stack after region index 4.
+    if ctx.regions[2].len_r == 0 && regions.len() > CONDOR_MAX_REGIONS {
+        if let Some((_, r)) = vm.memory().find_region(ebpf::MM_STACK_START) {
+            let len = r.len() as u64;
+            let range = r.vm_addr_range();
+            if range.start == ebpf::MM_STACK_START
+                && ((range.end.saturating_sub(1)) >> 32) == 2
+            {
+                let (host_addr, len_w) = match r.host_buffer() {
+                    HostBuffer::Mutable(p) => (p.addr() as u64, len),
+                    HostBuffer::Immutable(p) => (p.addr() as u64, 0),
+                };
+                if stack_needed != 0 && len >= stack_needed && len_w != 0 {
+                    stack_found = true;
+                }
+                ctx.regions[2] = CondorRegion {
+                    vm_start: range.start,
+                    len_r: len,
+                    len_w,
+                    host_addr,
+                };
+            }
         }
     }
-    stack_host_base
+    stack_needed == 0 || stack_found
 }
 
-fn sync_regions_and_tlb<C: ContextObject>(ctx: &mut CondorCtx, vm: &mut EbpfVm<C>) {
-    ctx.regions = [CondorRegion::default(); CONDOR_MAX_REGIONS];
-    ctx.tlb = [CondorRegion::default(); CONDOR_TLB_ENTRIES];
-    let _ = populate_regions_and_tlb(ctx, vm, 0);
-}
-
-#[inline(always)]
-fn update_tlb_from_vm<C: ContextObject>(ctx: &mut CondorCtx, vm: &mut EbpfVm<C>, vaddr: u64) {
-    if force_slow_mmu() {
+#[cold]
+#[inline(never)]
+fn update_mru_bucket4_lookup<C: ContextObject>(
+    ctx: &mut CondorCtx,
+    vm: &mut EbpfVm<C>,
+    vaddr: u64,
+) {
+    if force_slow_mmu() || (vaddr >> 32) != 4 {
         return;
     }
     if let Some((_, r)) = vm.memory().find_region(vaddr) {
         let len = r.len() as u64;
-        if len > 0 {
-            let range = r.vm_addr_range();
+        if len == 0 {
+            return;
+        }
+        let range = r.vm_addr_range();
+        if (range.start >> 32) == 4 && ((range.end.saturating_sub(1)) >> 32) == 4 {
             let (host_addr, len_w) = match r.host_buffer() {
                 HostBuffer::Mutable(p) => (p.addr() as u64, len),
                 HostBuffer::Immutable(p) => (p.addr() as u64, 0),
             };
-            ctx.tlb[tlb_slot(vaddr)] = CondorRegion {
+            ctx.regions[4] = CondorRegion {
                 vm_start: range.start,
                 len_r: len,
                 len_w,
@@ -713,14 +837,36 @@ fn update_tlb_from_vm<C: ContextObject>(ctx: &mut CondorCtx, vm: &mut EbpfVm<C>,
     }
 }
 
-fn do_slow_load_typed<T: Pod + Into<u64>, C: ContextObject>(
+#[cold]
+#[inline(never)]
+fn sync_regions<C: ContextObject>(ctx: &mut CondorCtx, vm: &mut EbpfVm<C>) {
+    ctx.regions = [CondorRegion::default(); CONDOR_MAX_REGIONS];
+    populate_regions_fast(ctx, vm, 0);
+    let mem = vm.memory();
+    ctx.memory_ptr = (mem as *mut crate::memory_region::MemoryMapping).cast::<u8>();
+    ctx.mem_gen = mem.generation();
+}
+
+#[cold]
+extern "C" fn condor_resync_regions_trampoline<C: ContextObject>(ctx_ptr: *mut CondorCtx) {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr.cast::<EbpfVm<C>>() };
+    if profile_enabled() {
+        PROF_SYSCALL_RESYNCS.fetch_add(1, Ordering::Relaxed);
+    }
+    sync_regions(ctx, vm);
+}
+
+#[cold]
+#[inline(never)]
+fn do_slow_load_second_attempt_width<C: ContextObject>(
     ctx: &mut CondorCtx,
-    vm: &mut EbpfVm<C>,
     vaddr: u64,
+    width: u64,
     cu_rem: i64,
 ) -> SlowLoadRet {
-    if let Some(val) = vm.memory().load_first_attempt::<T>(vaddr) {
-        update_tlb_from_vm(ctx, vm, vaddr);
+    let mem = unsafe { &mut *ctx.memory_ptr.cast::<crate::memory_region::MemoryMapping>() };
+    if let Some(val) = mem.load_first_attempt_aviary_uncommon(vaddr, width) {
         return SlowLoadRet {
             val,
             rc: EXIT_OK as i64,
@@ -733,16 +879,22 @@ fn do_slow_load_typed<T: Pod + Into<u64>, C: ContextObject>(
             rc: EXIT_EXCEEDED_MAX_INSNS as i64,
         };
     }
+    let vm = unsafe { &mut *ctx.vm_ptr.cast::<EbpfVm<C>>() };
     vm.due_insn_count = vm.previous_instruction_meter.saturating_sub(cu_rem as u64);
     let encrypted_vm = vm.encrypted_host_address();
-    crate::memory_region::MemoryMapping::load_second_attempt::<T, C>(vaddr, encrypted_vm);
+    match width {
+        8 => crate::memory_region::MemoryMapping::load_second_attempt::<u64, C>(vaddr, encrypted_vm),
+        4 => crate::memory_region::MemoryMapping::load_second_attempt::<u32, C>(vaddr, encrypted_vm),
+        1 => crate::memory_region::MemoryMapping::load_second_attempt::<u8, C>(vaddr, encrypted_vm),
+        _ => crate::memory_region::MemoryMapping::load_second_attempt::<u16, C>(vaddr, encrypted_vm),
+    }
     ctx.cu_rem = vm.previous_instruction_meter as i64;
     vm.due_insn_count = 0;
 
     match vm.program_result {
         ProgramResult::Ok(val) => {
-            sync_regions_and_tlb(ctx, vm);
-            update_tlb_from_vm(ctx, vm, vaddr);
+            sync_regions(ctx, vm);
+            update_mru_bucket4_lookup(ctx, vm, vaddr);
             SlowLoadRet {
                 val,
                 rc: EXIT_OK as i64,
@@ -755,57 +907,81 @@ fn do_slow_load_typed<T: Pod + Into<u64>, C: ContextObject>(
     }
 }
 
+#[inline(always)]
+fn region4_as_words_mut(ctx: &mut CondorCtx) -> &mut [u64; 4] {
+    const _: () = assert!(
+        std::mem::size_of::<CondorRegion>() == 32 && std::mem::align_of::<CondorRegion>() == 8
+    );
+    unsafe { &mut *(&mut ctx.regions[4] as *mut CondorRegion as *mut [u64; 4]) }
+}
+
 extern "C" fn condor_slow_load_trampoline<C: ContextObject>(
     ctx_ptr: *mut CondorCtx,
     vaddr: u64,
     width: u64,
     cu_rem: i64,
 ) -> SlowLoadRet {
-    let t0 = if profile_enabled() {
-        Some(Instant::now())
+    let ctx = unsafe { &mut *ctx_ptr };
+    let mem = unsafe { &mut *ctx.memory_ptr.cast::<crate::memory_region::MemoryMapping>() };
+    let mru_arg = if (vaddr >> 32) == 4 && !force_slow_mmu_fast() {
+        Some(region4_as_words_mut(ctx))
     } else {
         None
     };
-    let ctx = unsafe { &mut *ctx_ptr };
-    let state = unsafe { &mut *(ctx.user_data as *mut CondorRunState<C>) };
-    let ret = match width {
-        1 => do_slow_load_typed::<u8, C>(ctx, state.vm, vaddr, cu_rem),
-        2 => do_slow_load_typed::<u16, C>(ctx, state.vm, vaddr, cu_rem),
-        4 => do_slow_load_typed::<u32, C>(ctx, state.vm, vaddr, cu_rem),
-        _ => do_slow_load_typed::<u64, C>(ctx, state.vm, vaddr, cu_rem),
-    };
-    if let Some(t) = t0 {
-        PROF_SLOW_LOADS.fetch_add(1, Ordering::Relaxed);
-        PROF_SLOW_LOAD_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    if let Some(val) = mem.load_first_attempt_aviary_slab(vaddr, width, mru_arg) {
+        return SlowLoadRet {
+            val,
+            rc: EXIT_OK as i64,
+        };
     }
-    ret
+    do_slow_load_second_attempt_width::<C>(ctx, vaddr, width, cu_rem)
 }
 
-fn do_slow_store_typed<T: Pod, C: ContextObject>(
+#[cold]
+#[inline(never)]
+fn do_slow_store_second_attempt_width<C: ContextObject>(
     ctx: &mut CondorCtx,
-    vm: &mut EbpfVm<C>,
     vaddr: u64,
-    val: T,
+    val: u64,
+    width: u64,
     cu_rem: i64,
 ) -> i32 {
-    if cu_rem < 0 {
-        ctx.cu_rem = cu_rem;
-        return EXIT_EXCEEDED_MAX_INSNS;
-    }
-    if vm.memory().store_first_attempt::<T>(val, vaddr) {
-        update_tlb_from_vm(ctx, vm, vaddr);
+    let mem = unsafe { &mut *ctx.memory_ptr.cast::<crate::memory_region::MemoryMapping>() };
+    if mem.store_first_attempt_aviary_uncommon(val, vaddr, width) {
         return EXIT_OK;
     }
+    let vm = unsafe { &mut *ctx.vm_ptr.cast::<EbpfVm<C>>() };
     vm.due_insn_count = vm.previous_instruction_meter.saturating_sub(cu_rem as u64);
     let encrypted_vm = vm.encrypted_host_address();
-    crate::memory_region::MemoryMapping::store_second_attempt::<T, C>(val, vaddr, encrypted_vm);
+    match width {
+        8 => crate::memory_region::MemoryMapping::store_second_attempt::<u64, C>(
+            val,
+            vaddr,
+            encrypted_vm,
+        ),
+        4 => crate::memory_region::MemoryMapping::store_second_attempt::<u32, C>(
+            val as u32,
+            vaddr,
+            encrypted_vm,
+        ),
+        1 => crate::memory_region::MemoryMapping::store_second_attempt::<u8, C>(
+            val as u8,
+            vaddr,
+            encrypted_vm,
+        ),
+        _ => crate::memory_region::MemoryMapping::store_second_attempt::<u16, C>(
+            val as u16,
+            vaddr,
+            encrypted_vm,
+        ),
+    }
     ctx.cu_rem = vm.previous_instruction_meter as i64;
     vm.due_insn_count = 0;
 
     match vm.program_result {
         ProgramResult::Ok(_) => {
-            sync_regions_and_tlb(ctx, vm);
-            update_tlb_from_vm(ctx, vm, vaddr);
+            sync_regions(ctx, vm);
+            update_mru_bucket4_lookup(ctx, vm, vaddr);
             EXIT_OK
         }
         ProgramResult::Err(_) => EXIT_PROGRAM_RESULT,
@@ -819,82 +995,21 @@ extern "C" fn condor_slow_store_trampoline<C: ContextObject>(
     width: u64,
     cu_rem: i64,
 ) -> i32 {
-    let t0 = if profile_enabled() {
-        Some(Instant::now())
-    } else {
-        None
-    };
-    let ctx = unsafe { &mut *ctx_ptr };
-    let state = unsafe { &mut *(ctx.user_data as *mut CondorRunState<C>) };
-    let ret = match width {
-        1 => do_slow_store_typed::<u8, C>(ctx, state.vm, vaddr, val as u8, cu_rem),
-        2 => do_slow_store_typed::<u16, C>(ctx, state.vm, vaddr, val as u16, cu_rem),
-        4 => do_slow_store_typed::<u32, C>(ctx, state.vm, vaddr, val as u32, cu_rem),
-        _ => do_slow_store_typed::<u64, C>(ctx, state.vm, vaddr, val, cu_rem),
-    };
-    if let Some(t) = t0 {
-        PROF_SLOW_STORES.fetch_add(1, Ordering::Relaxed);
-        PROF_SLOW_STORE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    }
-    ret
-}
-
-extern "C" fn condor_syscall_trampoline<C: ContextObject>(
-    ctx_ptr: *mut CondorCtx,
-    syscall_idx: u32,
-    r1: u64,
-    r2: u64,
-    r3: u64,
-    r4: u64,
-    r5: u64,
-    cu_rem: i64,
-) -> i32 {
     let ctx = unsafe { &mut *ctx_ptr };
     if cu_rem < 0 {
         ctx.cu_rem = cu_rem;
         return EXIT_EXCEEDED_MAX_INSNS;
     }
-    let state = unsafe { &mut *(ctx.user_data as *mut CondorRunState<C>) };
-    let Some(&fn_addr) = state.syscalls.get(syscall_idx as usize) else {
-        ctx.cu_rem = cu_rem;
-        return EXIT_UNSUPPORTED_INSN;
+    let mem = unsafe { &mut *ctx.memory_ptr.cast::<crate::memory_region::MemoryMapping>() };
+    let mru_arg = if (vaddr >> 32) == 4 && !force_slow_mmu_fast() {
+        Some(region4_as_words_mut(ctx))
+    } else {
+        None
     };
-    if fn_addr == 0 {
-        ctx.cu_rem = cu_rem;
-        return EXIT_UNSUPPORTED_INSN;
+    if mem.store_first_attempt_aviary_slab(val, vaddr, width, mru_arg) {
+        return EXIT_OK;
     }
-    let func: BuiltinFunction<C> = unsafe { std::mem::transmute(fn_addr) };
-    let vm = &mut *state.vm;
-    vm.due_insn_count = vm.previous_instruction_meter.saturating_sub(cu_rem as u64);
-    vm.registers[1] = r1;
-    vm.registers[2] = r2;
-    vm.registers[3] = r3;
-    vm.registers[4] = r4;
-    vm.registers[5] = r5;
-    vm.invoke_function(func);
-    ctx.cu_rem = vm.previous_instruction_meter as i64;
-    vm.due_insn_count = 0;
-
-    // Re-sync regions & TLB ONLY if a syscall (CPI realloc / CoW) actually mutated MemoryMapping.
-    if profile_enabled() {
-        PROF_SYSCALLS.fetch_add(1, Ordering::Relaxed);
-    }
-    let new_gen = vm.memory().generation();
-    if new_gen != state.mem_gen {
-        if profile_enabled() {
-            PROF_SYSCALL_RESYNCS.fetch_add(1, Ordering::Relaxed);
-        }
-        state.mem_gen = new_gen;
-        sync_regions_and_tlb(ctx, vm);
-    }
-
-    match vm.program_result {
-        ProgramResult::Ok(res) => {
-            ctx.r0_out = res;
-            EXIT_OK
-        }
-        ProgramResult::Err(_) => EXIT_PROGRAM_RESULT,
-    }
+    do_slow_store_second_attempt_width::<C>(ctx, vaddr, val, width, cu_rem)
 }
 
 /// Statistics about the lifted program.
@@ -952,6 +1067,7 @@ pub struct CondorCompiled {
     pub(crate) tier1_fn_ptrs: Vec<*const c_void>,
     pub(crate) tier1_call_reg_ptr: *const c_void,
     pub(crate) meta: LiftedMeta,
+    pub(crate) budget_counted: bool,
     lib_handle: *mut c_void,
     entry_fn: extern "C" fn(*mut CondorCtx, u64, u64, u64, u64, u64) -> i32,
     temp_dir: PathBuf,
@@ -971,6 +1087,10 @@ impl std::fmt::Debug for CondorCompiled {
 
 impl Drop for CondorCompiled {
     fn drop(&mut self) {
+        if self.budget_counted {
+            super::record_code_bytes_freed(self.text_bytes);
+            super::release_t1_budget();
+        }
         if !self.lib_handle.is_null() {
             unsafe {
                 libc::dlclose(self.lib_handle);
@@ -1002,6 +1122,50 @@ pub(crate) fn invoke_condor_entry<C: ContextObject>(
     executable: &Executable<C>,
     vm: &mut EbpfVm<C>,
 ) {
+    let _ = invoke_condor_entry_inner(
+        entry_fn,
+        syscalls,
+        tier1_fn_ptrs,
+        tier1_call_reg_fn,
+        executable,
+        vm,
+        false,
+    );
+}
+
+/// Fused Peregrine Tier 2 entry: verifies fixed-frame stack invariants inside the same
+/// single `populate_regions_fast` pass over `regions[..5]` so T2 dispatch never scans
+/// `MemoryMapping::regions` twice. Returns `false` without executing if stack invariants fail.
+#[inline(always)]
+pub(crate) fn invoke_condor_entry_verified<C: ContextObject>(
+    entry_fn: extern "C" fn(*mut CondorCtx, u64, u64, u64, u64, u64) -> i32,
+    syscalls: &[usize],
+    tier1_fn_ptrs: *const *const c_void,
+    tier1_call_reg_fn: *const c_void,
+    executable: &Executable<C>,
+    vm: &mut EbpfVm<C>,
+) -> bool {
+    invoke_condor_entry_inner(
+        entry_fn,
+        syscalls,
+        tier1_fn_ptrs,
+        tier1_call_reg_fn,
+        executable,
+        vm,
+        true,
+    )
+}
+
+#[inline(always)]
+fn invoke_condor_entry_inner<C: ContextObject>(
+    entry_fn: extern "C" fn(*mut CondorCtx, u64, u64, u64, u64, u64) -> i32,
+    syscalls: &[usize],
+    tier1_fn_ptrs: *const *const c_void,
+    tier1_call_reg_fn: *const c_void,
+    executable: &Executable<C>,
+    vm: &mut EbpfVm<C>,
+    require_verified_stack: bool,
+) -> bool {
     let t_setup = if profile_enabled() {
         Some(Instant::now())
     } else {
@@ -1010,13 +1174,12 @@ pub(crate) fn invoke_condor_entry<C: ContextObject>(
     let version = executable.get_sbpf_version();
     let config = executable.get_config();
     let stack_frame_size = config.stack_frame_size as u64;
-    let stack_frame_bump = if version.manual_stack_frame_bump() {
-        0
-    } else {
-        stack_frame_size
-    };
-
     let stack_needed = if !version.manual_stack_frame_bump() {
+        if require_verified_stack
+            && vm.registers[10] != ebpf::MM_STACK_START.saturating_add(stack_frame_size)
+        {
+            return false;
+        }
         (config.max_call_depth as u64) * stack_frame_size
     } else {
         0
@@ -1030,36 +1193,34 @@ pub(crate) fn invoke_condor_entry<C: ContextObject>(
     let r10 = vm.registers[10];
     let initial_meter = vm.previous_instruction_meter;
 
-    let mut ctx = CondorCtx {
-        regions: [CondorRegion::default(); CONDOR_MAX_REGIONS],
-        tlb: [CondorRegion::default(); CONDOR_TLB_ENTRIES],
-        cu_rem: initial_meter as i64,
-        r0_out: 0,
-        exit_code: EXIT_OK,
-        _pad: 0,
-        r10_init: r10,
-        stack_host_base: 0,
-        stack_frame_size,
-        stack_frame_bump,
-        max_call_depth: config.max_call_depth as u64,
-        slow_load_fn: condor_slow_load_trampoline::<C>,
-        slow_store_fn: condor_slow_store_trampoline::<C>,
-        syscall_fn: condor_syscall_trampoline::<C>,
-        user_data: std::ptr::null_mut(),
-        ret_regs: [0u64; 5],
-        extra_in: [0u64; 5],
-        tier1_fn_ptrs,
-        tier1_call_reg_fn,
-    };
-    ctx.stack_host_base = populate_regions_and_tlb(&mut ctx, vm, stack_needed);
+    let vm_ptr = (vm as *mut EbpfVm<C>).cast::<u8>();
+    let encrypted_vm = vm.encrypted_host_address().0;
+    let mem_ptr = (vm.memory() as *mut crate::memory_region::MemoryMapping).cast::<u8>();
     let mem_gen = vm.memory().generation();
 
-    let mut run_state = CondorRunState {
-        vm,
-        syscalls,
+    let mut ctx = CondorCtx {
+        regions: [CondorRegion::default(); CONDOR_MAX_REGIONS],
+        memory_ptr: mem_ptr,
+        cu_rem: initial_meter as i64,
+        r0_out: 0,
+        r10_init: r10,
+        vm_ptr,
+        encrypted_vm,
+        syscalls_ptr: syscalls.as_ptr(),
         mem_gen,
+        slow_load_fn: condor_slow_load_trampoline::<C>,
+        slow_store_fn: condor_slow_store_trampoline::<C>,
+        resync_fn: condor_resync_regions_trampoline::<C>,
+        tier1_fn_ptrs,
+        tier1_call_reg_fn,
+        ret_regs: [0u64; 5],
+        extra_in: [0u64; 5],
     };
-    ctx.user_data = (&mut run_state as *mut CondorRunState<C>).cast::<c_void>();
+    let stack_ok = populate_regions_fast(&mut ctx, vm, stack_needed);
+    if require_verified_stack && !stack_ok {
+        return false;
+    }
+
     if let Some(t) = t_setup {
         PROF_INVOKES.fetch_add(1, Ordering::Relaxed);
         PROF_SETUP_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -1067,7 +1228,6 @@ pub(crate) fn invoke_condor_entry<C: ContextObject>(
 
     let rc = (entry_fn)(&mut ctx as *mut CondorCtx, r1, r2, r3, r4, r5);
 
-    let vm = run_state.vm;
     if rc == EXIT_EXCEEDED_MAX_INSNS || ctx.cu_rem < 0 {
         vm.due_insn_count = vm.previous_instruction_meter;
         vm.program_result = ProgramResult::Err(EbpfError::ExceededMaxInstructions);
@@ -1105,6 +1265,7 @@ pub(crate) fn invoke_condor_entry<C: ContextObject>(
             }
         }
     }
+    true
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1621,7 +1782,8 @@ pub fn lift_snapshot(snapshot: &ProgramSnapshot) -> LiftedProgram {
     }
     let n_call = func_entries.len();
 
-    // If program uses CALL_REG, scan LDDW immediates & .rodata 8-byte aligned pointers into .text
+    // If program uses CALL_REG, scan LDDW / SBPF V2 MOV+HOR64 immediates, func_registry,
+    // and VM-8-byte-aligned .rodata pointers into .text.
     let mut call_reg_targets = BTreeSet::new();
     let mut n_lddw = n_call;
     if has_call_reg {
@@ -1635,20 +1797,73 @@ pub fn lift_snapshot(snapshot: &ProgramSnapshot) -> LiftedProgram {
                 }
             }
         };
-        for maybe in &insns {
-            let Some(insn) = maybe else { continue };
-            if insn.op == ebpf::LD_DW_IMM && !version.disable_lddw() {
-                try_add(insn.imm as u64, &mut func_entries, &mut call_reg_targets);
+        for &pc in snapshot.func_registry.values() {
+            if pc < num_insns && insns[pc].is_some() {
+                func_entries.insert(pc);
+                call_reg_targets.insert(pc);
+            }
+        }
+        if !version.disable_lddw() {
+            for maybe in &insns {
+                let Some(insn) = maybe else { continue };
+                if insn.op == ebpf::LD_DW_IMM {
+                    try_add(insn.imm as u64, &mut func_entries, &mut call_reg_targets);
+                }
+            }
+        } else {
+            // In SBPF V2+, LDDW is disabled and 64-bit .text addresses are materialized
+            // via MOV32_IMM (or MOV64_IMM) + HOR64_IMM.
+            let mut reg_lo: [Option<u64>; 11] = [None; 11];
+            for maybe in &insns {
+                let Some(insn) = maybe else { continue };
+                let dst = insn.dst as usize;
+                let src = insn.src as usize;
+                match insn.op {
+                    ebpf::MOV32_IMM if dst < 11 => {
+                        reg_lo[dst] = Some((insn.imm as u32) as u64);
+                    }
+                    ebpf::MOV64_IMM if dst < 11 => {
+                        reg_lo[dst] = Some(insn.imm as u64);
+                    }
+                    ebpf::MOV64_REG if dst < 11 && src < 11 => {
+                        reg_lo[dst] = reg_lo[src];
+                    }
+                    ebpf::HOR64_IMM if dst < 11 => {
+                        if let Some(lo) = reg_lo[dst] {
+                            let val = lo | (((insn.imm as u32) as u64) << 32);
+                            try_add(val, &mut func_entries, &mut call_reg_targets);
+                            reg_lo[dst] = Some(val);
+                        } else {
+                            reg_lo[dst] = None;
+                        }
+                    }
+                    ebpf::JA | ebpf::EXIT => {
+                        reg_lo = [None; 11];
+                    }
+                    ebpf::CALL_IMM | ebpf::CALL_REG => {
+                        for r in 0..=5 {
+                            reg_lo[r] = None;
+                        }
+                    }
+                    op if is_cond_jmp(op, version) || is_store_op(op, version).is_some() => {}
+                    _ => {
+                        if dst < 11 {
+                            reg_lo[dst] = None;
+                        }
+                    }
+                }
             }
         }
         n_lddw = func_entries.len();
         let ro = snapshot.ro_bytes.as_slice();
-        for chunk in ro.chunks_exact(8) {
-            let val = u64::from_le_bytes(chunk.try_into().unwrap());
-            try_add(val, &mut func_entries, &mut call_reg_targets);
+        let align_off = ((8 - (snapshot.ro_vm_start & 7)) & 7) as usize;
+        if ro.len() > align_off {
+            for chunk in ro[align_off..].chunks_exact(8) {
+                let val = u64::from_le_bytes(chunk.try_into().unwrap());
+                try_add(val, &mut func_entries, &mut call_reg_targets);
+            }
         }
         if version.disable_lddw() {
-            // In SBPF V2, 64-bit function pointers can also be materialized with MOV32+HOR64.
             for &pc in &func_entries {
                 call_reg_targets.insert(pc);
             }
@@ -1850,6 +2065,16 @@ pub fn lift_snapshot(snapshot: &ProgramSnapshot) -> LiftedProgram {
         }
         let _ = writeln!(ir, "\n!0 = !{{!\"branch_weights\", i32 1, i32 100000}}");
         let _ = writeln!(ir, "!1 = !{{!\"branch_weights\", i32 100000, i32 1}}");
+        let _ = writeln!(ir, "!9 = distinct !{{!9, !\"condor_mem\"}}");
+        let _ = writeln!(ir, "!100 = distinct !{{!100, !9, !\"ctx\"}}");
+        let _ = writeln!(ir, "!101 = distinct !{{!101, !9, !\"ro\"}}");
+        let _ = writeln!(ir, "!102 = distinct !{{!102, !9, !\"stk\"}}");
+        let _ = writeln!(ir, "!103 = distinct !{{!103, !9, !\"heap\"}}");
+        let _ = writeln!(ir, "!104 = distinct !{{!104, !9, !\"inp\"}}");
+        let _ = writeln!(ir, "!105 = distinct !{{!105, !9, !\"other\"}}");
+        let _ = writeln!(ir, "!10 = !{{!100}}");
+        let _ = writeln!(ir, "!20 = !{{!101, !102, !103, !104, !105}}");
+        let _ = writeln!(ir, "!30 = !{{}}");
         llvm_ir_shards.push(ir);
     }
 
@@ -2176,6 +2401,280 @@ fn analyze_calling_conventions(
     }
 }
 
+/// Shared `%CondorCtx` LLVM IR type definition (used by both Condor Tier 1 & Peregrine Tier 2).
+/// Field 0 is `[5 x %CondorRegion]` (`0..160`, keeping rodata/stack/heap within x86-64 `disp8`),
+/// fields 1..4 share CL2 with `regions[4]`, fields 5..8 are syscall scalars, fields 9..13 are
+/// cold function/table pointers, and fields 14..15 are `ret_regs`/`extra_in`.
+pub(crate) fn emit_condor_ctx_type_ir(ir: &mut String) {
+    let _ = writeln!(
+        ir,
+        "%CondorCtx = type {{ [{} x %CondorRegion], ptr, i64, i64, i64, ptr, i64, ptr, i64, ptr, ptr, ptr, ptr, ptr, [5 x i64], [5 x i64] }}",
+        CONDOR_MAX_REGIONS
+    );
+}
+
+/// Shared LLVM IR miss helpers that probe `MemoryMapping::cache` (16 sets x 4 ways, 8 KiB chunks)
+/// directly inline before falling back to the Rust slow-path trampoline.
+/// - Early-exits to `%slow` when an empty way (`eln == 0`) is encountered (since `MappingCache`
+///   fills sets strictly front-to-back `0..3`), avoiding touching the 2nd cache line on cold maps.
+/// - On a bucket-4 (`(vaddr >> 32) == 4`) cache hit, updates `ctx.regions[4]` as an MRU account
+///   cache so subsequent loads/stores to the same account hit inline with zero calls/probes.
+pub(crate) fn emit_cache_probe_miss_helpers(ir: &mut String) {
+    use crate::memory_region::{CacheEntryLayout, MemoryMapping};
+
+    let sets_off = MemoryMapping::CACHE_SETS_OFFSET;
+    let set_shift = MemoryMapping::CACHE_SET_SHIFT;
+    let set_mask = MemoryMapping::CACHE_SETS - 1;
+    let ways = MemoryMapping::CACHE_WAYS;
+    let entry_size = CacheEntryLayout::SIZE;
+    let set_bytes = ways * entry_size;
+    let off_vm = CacheEntryLayout::VM_ADDR;
+    let off_len = CacheEntryLayout::LEN;
+    let off_host = CacheEntryLayout::HOST;
+    let off_wr = CacheEntryLayout::WRITABLE;
+
+    // Load miss helpers: probe up to 4 ways of MemoryMapping::cache inline with early-empty exit
+    // and dynamic MRU `ctx.regions[4]` update on bucket-4 hits!
+    for (w, lty) in [(1u8, "i8"), (2, "i16"), (4, "i32"), (8, "i64")] {
+        let _ = writeln!(
+            ir,
+            "define internal fastcc {{ i64, i32 }} @condor_load_miss_{}(ptr noalias nocapture %ctx, i64 %vaddr, i64 %cu_rem) noinline {{",
+            w
+        );
+        let _ = writeln!(ir, "entry:");
+        let _ = writeln!(ir, "  %p_mem = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 1");
+        let _ = writeln!(ir, "  %mem = load ptr, ptr %p_mem, align 8");
+        let _ = writeln!(ir, "  %sh = lshr i64 %vaddr, {}", set_shift);
+        let _ = writeln!(ir, "  %sidx = and i64 %sh, {}", set_mask);
+        let _ = writeln!(ir, "  %soff = mul nuw nsw i64 %sidx, {}", set_bytes);
+        let _ = writeln!(ir, "  %cbase = getelementptr inbounds i8, ptr %mem, i64 {}", sets_off);
+        let _ = writeln!(ir, "  %setp = getelementptr inbounds i8, ptr %cbase, i64 %soff");
+        let _ = writeln!(ir, "  br label %way_0");
+        for way in 0..ways {
+            let miss_lbl = if way + 1 < ways {
+                format!("chk_empty_{}", way)
+            } else {
+                "slow".to_string()
+            };
+            let hit_lbl = format!("hit_{}", way);
+            let ld_lbl = if w > 1 {
+                format!("ld_{}", way)
+            } else {
+                hit_lbl.clone()
+            };
+            let eoff = way * entry_size;
+            let _ = writeln!(ir, "way_{}:", way);
+            let _ = writeln!(ir, "  %ep_{} = getelementptr inbounds i8, ptr %setp, i64 {}", way, eoff);
+            let _ = writeln!(ir, "  %pvm_{} = getelementptr inbounds i8, ptr %ep_{}, i64 {}", way, way, off_vm);
+            let _ = writeln!(ir, "  %evm_{} = load i64, ptr %pvm_{}, align 8", way, way);
+            let _ = writeln!(ir, "  %pln_{} = getelementptr inbounds i8, ptr %ep_{}, i64 {}", way, way, off_len);
+            let _ = writeln!(ir, "  %eln_{} = load i64, ptr %pln_{}, align 8", way, way);
+            let _ = writeln!(ir, "  %off_{} = sub i64 %vaddr, %evm_{}", way, way);
+            let _ = writeln!(ir, "  %in_{} = icmp ult i64 %off_{}, %eln_{}", way, way, way);
+            let _ = writeln!(ir, "  br i1 %in_{}, label %{}, label %{}, !prof !1", way, hit_lbl, miss_lbl);
+            if way + 1 < ways {
+                let _ = writeln!(ir, "{}:", miss_lbl);
+                let _ = writeln!(ir, "  %emp_{} = icmp eq i64 %eln_{}, 0", way, way);
+                let _ = writeln!(ir, "  br i1 %emp_{}, label %slow, label %way_{}", way, way + 1);
+            }
+            let _ = writeln!(ir, "{}:", hit_lbl);
+            if w > 1 {
+                // Cached entries satisfy eln <= isize::MAX so off + (w - 1) cannot overflow.
+                let _ = writeln!(ir, "  %end_{} = add i64 %off_{}, {}", way, way, (w - 1) as u64);
+                let _ = writeln!(ir, "  %ok_{} = icmp ult i64 %end_{}, %eln_{}", way, way, way);
+                let _ = writeln!(ir, "  br i1 %ok_{}, label %{}, label %slow, !prof !1", way, ld_lbl);
+                let _ = writeln!(ir, "{}:", ld_lbl);
+            }
+            let _ = writeln!(ir, "  %pha_{} = getelementptr inbounds i8, ptr %ep_{}, i64 {}", way, way, off_host);
+            let _ = writeln!(ir, "  %ha_{} = load ptr, ptr %pha_{}, align 8", way, way);
+            let _ = writeln!(ir, "  %hp_{} = getelementptr i8, ptr %ha_{}, i64 %off_{}", way, way, way);
+            let _ = writeln!(ir, "  %v_{} = load {}, ptr %hp_{}, align 1", way, lty, way);
+            if w == 8 {
+                let _ = writeln!(ir, "  %r_{} = insertvalue {{ i64, i32 }} {{ i64 0, i32 0 }}, i64 %v_{}, 0", way, way);
+                let _ = writeln!(ir, "  ret {{ i64, i32 }} %r_{}", way);
+            } else {
+                let _ = writeln!(ir, "  %ve_{} = zext {} %v_{} to i64", way, lty, way);
+                let _ = writeln!(ir, "  %r_{} = insertvalue {{ i64, i32 }} {{ i64 0, i32 0 }}, i64 %ve_{}, 0", way, way);
+                let _ = writeln!(ir, "  ret {{ i64, i32 }} %r_{}", way);
+            }
+        }
+        let _ = writeln!(ir, "slow:");
+        let _ = writeln!(ir, "  %p_fn = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 9");
+        let _ = writeln!(ir, "  %fn = load ptr, ptr %p_fn, align 8");
+        let _ = writeln!(ir, "  %sr = call {{ i64, i64 }} %fn(ptr %ctx, i64 %vaddr, i64 {}, i64 %cu_rem)", w);
+        let _ = writeln!(ir, "  %sv = extractvalue {{ i64, i64 }} %sr, 0");
+        let _ = writeln!(ir, "  %src64 = extractvalue {{ i64, i64 }} %sr, 1");
+        let _ = writeln!(ir, "  %src = trunc i64 %src64 to i32");
+        let _ = writeln!(ir, "  %s1 = insertvalue {{ i64, i32 }} poison, i64 %sv, 0");
+        let _ = writeln!(ir, "  %s2 = insertvalue {{ i64, i32 }} %s1, i32 %src, 1");
+        let _ = writeln!(ir, "  ret {{ i64, i32 }} %s2");
+        let _ = writeln!(ir, "}}\n");
+    }
+
+    // Store miss helpers: OOM-safe entry, early-empty exit, and dynamic MRU `ctx.regions[4]` update!
+    for (w, sty) in [(1u8, "i8"), (2, "i16"), (4, "i32"), (8, "i64")] {
+        let _ = writeln!(
+            ir,
+            "define internal fastcc i32 @condor_store_miss_{}(ptr noalias nocapture %ctx, i64 %vaddr, i64 %val, i64 %cu_rem) noinline {{",
+            w
+        );
+        let _ = writeln!(ir, "entry:");
+        let _ = writeln!(ir, "  %oom = icmp slt i64 %cu_rem, 0");
+        let _ = writeln!(ir, "  br i1 %oom, label %ret_oom, label %probe, !prof !0");
+        let _ = writeln!(ir, "ret_oom:");
+        let _ = writeln!(ir, "  ret i32 {}", EXIT_EXCEEDED_MAX_INSNS);
+        let _ = writeln!(ir, "probe:");
+        let _ = writeln!(ir, "  %p_mem = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 1");
+        let _ = writeln!(ir, "  %mem = load ptr, ptr %p_mem, align 8");
+        let _ = writeln!(ir, "  %sh = lshr i64 %vaddr, {}", set_shift);
+        let _ = writeln!(ir, "  %sidx = and i64 %sh, {}", set_mask);
+        let _ = writeln!(ir, "  %soff = mul nuw nsw i64 %sidx, {}", set_bytes);
+        let _ = writeln!(ir, "  %cbase = getelementptr inbounds i8, ptr %mem, i64 {}", sets_off);
+        let _ = writeln!(ir, "  %setp = getelementptr inbounds i8, ptr %cbase, i64 %soff");
+        let _ = writeln!(ir, "  br label %way_0");
+        for way in 0..ways {
+            let miss_lbl = if way + 1 < ways {
+                format!("chk_empty_{}", way)
+            } else {
+                "slow".to_string()
+            };
+            let hit_lbl = format!("hit_{}", way);
+            let eoff = way * entry_size;
+            let _ = writeln!(ir, "way_{}:", way);
+            let _ = writeln!(ir, "  %ep_{} = getelementptr inbounds i8, ptr %setp, i64 {}", way, eoff);
+            let _ = writeln!(ir, "  %pvm_{} = getelementptr inbounds i8, ptr %ep_{}, i64 {}", way, way, off_vm);
+            let _ = writeln!(ir, "  %evm_{} = load i64, ptr %pvm_{}, align 8", way, way);
+            let _ = writeln!(ir, "  %pln_{} = getelementptr inbounds i8, ptr %ep_{}, i64 {}", way, way, off_len);
+            let _ = writeln!(ir, "  %eln_{} = load i64, ptr %pln_{}, align 8", way, way);
+            let _ = writeln!(ir, "  %off_{} = sub i64 %vaddr, %evm_{}", way, way);
+            let _ = writeln!(ir, "  %in_{} = icmp ult i64 %off_{}, %eln_{}", way, way, way);
+            let _ = writeln!(ir, "  br i1 %in_{}, label %{}, label %{}, !prof !1", way, hit_lbl, miss_lbl);
+            if way + 1 < ways {
+                let _ = writeln!(ir, "{}:", miss_lbl);
+                let _ = writeln!(ir, "  %emp_{} = icmp eq i64 %eln_{}, 0", way, way);
+                let _ = writeln!(ir, "  br i1 %emp_{}, label %slow, label %way_{}", way, way + 1);
+            }
+            let _ = writeln!(ir, "{}:", hit_lbl);
+            let _ = writeln!(ir, "  %pwr_{} = getelementptr inbounds i8, ptr %ep_{}, i64 {}", way, way, off_wr);
+            let _ = writeln!(ir, "  %wr_{} = load i8, ptr %pwr_{}, align 1", way, way);
+            let _ = writeln!(ir, "  %isw_{} = icmp ne i8 %wr_{}, 0", way, way);
+            if w > 1 {
+                let _ = writeln!(ir, "  %end_{} = add i64 %off_{}, {}", way, way, (w - 1) as u64);
+                let _ = writeln!(ir, "  %bok_{} = icmp ult i64 %end_{}, %eln_{}", way, way, way);
+                let _ = writeln!(ir, "  %ok_{} = and i1 %isw_{}, %bok_{}", way, way, way);
+            } else {
+                let _ = writeln!(ir, "  %ok_{} = select i1 %isw_{}, i1 true, i1 false", way, way);
+            }
+            let _ = writeln!(ir, "  br i1 %ok_{}, label %st_{}, label %slow, !prof !1", way, way);
+            let _ = writeln!(ir, "st_{}:", way);
+            let _ = writeln!(ir, "  %pha_{} = getelementptr inbounds i8, ptr %ep_{}, i64 {}", way, way, off_host);
+            let _ = writeln!(ir, "  %ha_{} = load ptr, ptr %pha_{}, align 8", way, way);
+            let _ = writeln!(ir, "  %hp_{} = getelementptr i8, ptr %ha_{}, i64 %off_{}", way, way, way);
+            if w == 8 {
+                let _ = writeln!(ir, "  store i64 %val, ptr %hp_{}, align 1", way);
+            } else {
+                let _ = writeln!(ir, "  %vt_{} = trunc i64 %val to {}", way, sty);
+                let _ = writeln!(ir, "  store {} %vt_{}, ptr %hp_{}, align 1", sty, way, way);
+            }
+            let _ = writeln!(ir, "  ret i32 0");
+        }
+        let _ = writeln!(ir, "slow:");
+        let _ = writeln!(ir, "  %p_fn = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 10");
+        let _ = writeln!(ir, "  %fn = load ptr, ptr %p_fn, align 8");
+        let _ = writeln!(ir, "  %rc = tail call i32 %fn(ptr %ctx, i64 %vaddr, i64 %val, i64 {}, i64 %cu_rem)", w);
+        let _ = writeln!(ir, "  ret i32 %rc");
+        let _ = writeln!(ir, "}}\n");
+    }
+}
+
+/// Shared LLVM IR direct syscall helper: calls `BuiltinFunction<C>` directly in 6 SysV64
+/// registers (`encrypted_vm, r1, r2, r3, r4, r5`), updating `EbpfVm` meter fields and checking
+/// `MemoryMapping::generation()` inline — zero Rust trampoline overhead on the hot path!
+pub(crate) fn emit_direct_syscall_helper(ir: &mut String) {
+    type DummyVm = EbpfVm<'static, crate::static_analysis::DummyContextObject>;
+    let off_prev_meter = std::mem::offset_of!(DummyVm, previous_instruction_meter);
+    let off_due_insn = std::mem::offset_of!(DummyVm, due_insn_count);
+    let off_prog_res = std::mem::offset_of!(DummyVm, program_result);
+    let off_prog_res_ok = off_prog_res + 8;
+    let off_mem_gen = crate::memory_region::MemoryMapping::GENERATION_OFFSET;
+
+    let _ = writeln!(
+        ir,
+        "define internal fastcc {{ i64, i64, i32 }} @condor_syscall(ptr noalias nocapture %ctx, i32 %idx, i64 %r1, i64 %r2, i64 %r3, i64 %r4, i64 %r5, i64 %cu_rem) noinline {{"
+    );
+    let _ = writeln!(ir, "entry:");
+    let _ = writeln!(ir, "  %oom = icmp slt i64 %cu_rem, 0");
+    let _ = writeln!(ir, "  br i1 %oom, label %ret_oom, label %lookup, !prof !0");
+    let _ = writeln!(ir, "ret_oom:");
+    let _ = writeln!(
+        ir,
+        "  ret {{ i64, i64, i32 }} {{ i64 0, i64 -1, i32 {} }}",
+        EXIT_EXCEEDED_MAX_INSNS
+    );
+    let _ = writeln!(ir, "lookup:");
+    let _ = writeln!(ir, "  %p_stbl = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 7");
+    let _ = writeln!(ir, "  %stbl = load ptr, ptr %p_stbl, align 8");
+    let _ = writeln!(ir, "  %idx64 = zext i32 %idx to i64");
+    let _ = writeln!(ir, "  %p_fn = getelementptr inbounds i64, ptr %stbl, i64 %idx64");
+    let _ = writeln!(ir, "  %fn_i = load i64, ptr %p_fn, align 8");
+    let _ = writeln!(ir, "  %is_null = icmp eq i64 %fn_i, 0");
+    let _ = writeln!(ir, "  br i1 %is_null, label %ret_unsup, label %do_call, !prof !0");
+    let _ = writeln!(ir, "ret_unsup:");
+    let _ = writeln!(
+        ir,
+        "  %u1 = insertvalue {{ i64, i64, i32 }} {{ i64 0, i64 0, i32 {} }}, i64 %cu_rem, 1",
+        EXIT_UNSUPPORTED_INSN
+    );
+    let _ = writeln!(ir, "  ret {{ i64, i64, i32 }} %u1");
+    let _ = writeln!(ir, "do_call:");
+    let _ = writeln!(ir, "  %p_vm = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 5");
+    let _ = writeln!(ir, "  %vm = load ptr, ptr %p_vm, align 8");
+    let _ = writeln!(ir, "  %p_prev = getelementptr inbounds i8, ptr %vm, i64 {}", off_prev_meter);
+    let _ = writeln!(ir, "  %prev = load i64, ptr %p_prev, align 8");
+    let _ = writeln!(ir, "  %due = call i64 @llvm.usub.sat.i64(i64 %prev, i64 %cu_rem)");
+    let _ = writeln!(ir, "  %p_due = getelementptr inbounds i8, ptr %vm, i64 {}", off_due_insn);
+    let _ = writeln!(ir, "  store i64 %due, ptr %p_due, align 8");
+    let _ = writeln!(ir, "  %p_evm = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 6");
+    let _ = writeln!(ir, "  %evm = load i64, ptr %p_evm, align 8");
+    let _ = writeln!(ir, "  %fn = inttoptr i64 %fn_i to ptr");
+    let _ = writeln!(ir, "  call void %fn(i64 %evm, i64 %r1, i64 %r2, i64 %r3, i64 %r4, i64 %r5)");
+    let _ = writeln!(ir, "  store i64 0, ptr %p_due, align 8");
+    let _ = writeln!(ir, "  %cu_after = load i64, ptr %p_prev, align 8");
+    let _ = writeln!(ir, "  %p_mem = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 1");
+    let _ = writeln!(ir, "  %mem = load ptr, ptr %p_mem, align 8");
+    let _ = writeln!(ir, "  %p_mgen = getelementptr inbounds i8, ptr %mem, i64 {}", off_mem_gen);
+    let _ = writeln!(ir, "  %new_gen = load i64, ptr %p_mgen, align 8");
+    let _ = writeln!(ir, "  %p_cgen = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 8");
+    let _ = writeln!(ir, "  %old_gen = load i64, ptr %p_cgen, align 8");
+    let _ = writeln!(ir, "  %gen_chg = icmp ne i64 %new_gen, %old_gen");
+    let _ = writeln!(ir, "  br i1 %gen_chg, label %do_resync, label %check_res, !prof !0");
+    let _ = writeln!(ir, "do_resync:");
+    let _ = writeln!(ir, "  %p_rs = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 11");
+    let _ = writeln!(ir, "  %rs_fn = load ptr, ptr %p_rs, align 8");
+    let _ = writeln!(ir, "  call void %rs_fn(ptr %ctx) cold");
+    let _ = writeln!(ir, "  br label %check_res");
+    let _ = writeln!(ir, "check_res:");
+    let _ = writeln!(ir, "  %p_pr = getelementptr inbounds i8, ptr %vm, i64 {}", off_prog_res);
+    let _ = writeln!(ir, "  %disc = load i64, ptr %p_pr, align 8");
+    let _ = writeln!(ir, "  %is_err = icmp ne i64 %disc, 0");
+    let _ = writeln!(ir, "  br i1 %is_err, label %ret_err, label %ret_ok, !prof !0");
+    let _ = writeln!(ir, "ret_ok:");
+    let _ = writeln!(ir, "  %p_ok = getelementptr inbounds i8, ptr %vm, i64 {}", off_prog_res_ok);
+    let _ = writeln!(ir, "  %r0 = load i64, ptr %p_ok, align 8");
+    let _ = writeln!(ir, "  %v1 = insertvalue {{ i64, i64, i32 }} poison, i64 %r0, 0");
+    let _ = writeln!(ir, "  %v2 = insertvalue {{ i64, i64, i32 }} %v1, i64 %cu_after, 1");
+    let _ = writeln!(ir, "  %v3 = insertvalue {{ i64, i64, i32 }} %v2, i32 {}, 2", EXIT_OK);
+    let _ = writeln!(ir, "  ret {{ i64, i64, i32 }} %v3");
+    let _ = writeln!(ir, "ret_err:");
+    let _ = writeln!(
+        ir,
+        "  %e1 = insertvalue {{ i64, i64, i32 }} {{ i64 0, i64 0, i32 {} }}, i64 %cu_after, 1",
+        EXIT_PROGRAM_RESULT
+    );
+    let _ = writeln!(ir, "  ret {{ i64, i64, i32 }} %e1");
+    let _ = writeln!(ir, "}}\n");
+}
+
 fn emit_ir_preamble(
     ir: &mut String,
     snapshot: &ProgramSnapshot,
@@ -2206,108 +2705,18 @@ fn emit_ir_preamble(
     );
     let _ = writeln!(ir, "target triple = \"x86_64-unknown-linux-gnu\"\n");
 
-    let _ = writeln!(ir, "%CondorRegion = type {{ i64, i64, i64, i64 }}");
-    let _ = writeln!(
-        ir,
-        "%CondorCtx = type {{ [8 x %CondorRegion], [8 x %CondorRegion], i64, i64, i32, i32, i64, i64, i64, i64, i64, ptr, ptr, ptr, ptr, [5 x i64], [5 x i64], ptr, ptr }}"
-    );
+    let _ = writeln!(ir, "%CondorRegion = type {{ i64, i64, i64, ptr }}");
+    emit_condor_ctx_type_ir(ir);
     let _ = writeln!(ir, "%FnRet = type {{ i64, i64, i32 }}\n");
 
     let _ = writeln!(ir, "declare i16 @llvm.bswap.i16(i16)");
     let _ = writeln!(ir, "declare i32 @llvm.bswap.i32(i32)");
     let _ = writeln!(ir, "declare i64 @llvm.bswap.i64(i64)");
-    let _ = writeln!(ir, "declare i64 @llvm.usub.sat.i64(i64, i64)\n");
+    let _ = writeln!(ir, "declare i64 @llvm.usub.sat.i64(i64, i64)");
+    let _ = writeln!(ir, "declare void @llvm.lifetime.start.p0(i64 immarg, ptr nocapture)");
+    let _ = writeln!(ir, "declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture)\n");
 
-    // Cold out-of-line miss helpers (TLB lookup + Rust slow-path trampoline), marked noinline cold
-    // so hot callers keep their fast paths straight-line and compact.
-    for (w, lty) in [(1u8, "i8"), (2, "i16"), (4, "i32"), (8, "i64")] {
-        let _ = writeln!(
-            ir,
-            "define internal fastcc {{ i64, i32 }} @condor_load_miss_{}(ptr noalias nocapture %ctx, i64 %vaddr, i64 %cu_rem) noinline cold {{",
-            w
-        );
-        let _ = writeln!(ir, "entry:");
-        let _ = writeln!(ir, "  %tsh = lshr i64 %vaddr, 13");
-        let _ = writeln!(ir, "  %tidx = and i64 %tsh, {}", CONDOR_TLB_ENTRIES - 1);
-        let _ = writeln!(ir, "  %tp = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 1, i64 %tidx");
-        let _ = writeln!(ir, "  %tvs = load i64, ptr %tp, align 8");
-        let _ = writeln!(ir, "  %p_tlr = getelementptr inbounds %CondorRegion, ptr %tp, i32 0, i32 1");
-        let _ = writeln!(ir, "  %tlr = load i64, ptr %p_tlr, align 8");
-        let _ = writeln!(ir, "  %toff = sub i64 %vaddr, %tvs");
-        if w == 1 {
-            let _ = writeln!(ir, "  %tok = icmp ult i64 %toff, %tlr");
-        } else {
-            let _ = writeln!(ir, "  %tlim = call i64 @llvm.usub.sat.i64(i64 %tlr, i64 {})", w - 1);
-            let _ = writeln!(ir, "  %tok = icmp ult i64 %toff, %tlim");
-        }
-        let _ = writeln!(ir, "  br i1 %tok, label %tlb_hit, label %slow, !prof !1");
-        let _ = writeln!(ir, "tlb_hit:");
-        let _ = writeln!(ir, "  %p_tha = getelementptr inbounds %CondorRegion, ptr %tp, i32 0, i32 3");
-        let _ = writeln!(ir, "  %tha = load i64, ptr %p_tha, align 8");
-        let _ = writeln!(ir, "  %thaddr = add i64 %tha, %toff");
-        let _ = writeln!(ir, "  %thptr = inttoptr i64 %thaddr to ptr");
-        let _ = writeln!(ir, "  %tv_raw = load {}, ptr %thptr, align 1", lty);
-        if w == 8 {
-            let _ = writeln!(ir, "  %tret = insertvalue {{ i64, i32 }} {{ i64 0, i32 0 }}, i64 %tv_raw, 0");
-            let _ = writeln!(ir, "  ret {{ i64, i32 }} %tret");
-        } else {
-            let _ = writeln!(ir, "  %tv_ext = zext {} %tv_raw to i64", lty);
-            let _ = writeln!(ir, "  %tret = insertvalue {{ i64, i32 }} {{ i64 0, i32 0 }}, i64 %tv_ext, 0");
-            let _ = writeln!(ir, "  ret {{ i64, i32 }} %tret");
-        }
-        let _ = writeln!(ir, "slow:");
-        let _ = writeln!(ir, "  %p_fn = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 11");
-        let _ = writeln!(ir, "  %fn = load ptr, ptr %p_fn, align 8");
-        let _ = writeln!(ir, "  %sr = call {{ i64, i64 }} %fn(ptr %ctx, i64 %vaddr, i64 {}, i64 %cu_rem)", w);
-        let _ = writeln!(ir, "  %sv = extractvalue {{ i64, i64 }} %sr, 0");
-        let _ = writeln!(ir, "  %src64 = extractvalue {{ i64, i64 }} %sr, 1");
-        let _ = writeln!(ir, "  %src = trunc i64 %src64 to i32");
-        let _ = writeln!(ir, "  %s1 = insertvalue {{ i64, i32 }} poison, i64 %sv, 0");
-        let _ = writeln!(ir, "  %s2 = insertvalue {{ i64, i32 }} %s1, i32 %src, 1");
-        let _ = writeln!(ir, "  ret {{ i64, i32 }} %s2");
-        let _ = writeln!(ir, "}}\n");
-    }
-
-    for (w, sty) in [(1u8, "i8"), (2, "i16"), (4, "i32"), (8, "i64")] {
-        let _ = writeln!(
-            ir,
-            "define internal fastcc i32 @condor_store_miss_{}(ptr noalias nocapture %ctx, i64 %vaddr, i64 %val, i64 %cu_rem) noinline cold {{",
-            w
-        );
-        let _ = writeln!(ir, "entry:");
-        let _ = writeln!(ir, "  %tsh = lshr i64 %vaddr, 13");
-        let _ = writeln!(ir, "  %tidx = and i64 %tsh, {}", CONDOR_TLB_ENTRIES - 1);
-        let _ = writeln!(ir, "  %tp = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 1, i64 %tidx");
-        let _ = writeln!(ir, "  %tvs = load i64, ptr %tp, align 8");
-        let _ = writeln!(ir, "  %p_tlw = getelementptr inbounds %CondorRegion, ptr %tp, i32 0, i32 2");
-        let _ = writeln!(ir, "  %tlw = load i64, ptr %p_tlw, align 8");
-        let _ = writeln!(ir, "  %toff = sub i64 %vaddr, %tvs");
-        if w == 1 {
-            let _ = writeln!(ir, "  %tok = icmp ult i64 %toff, %tlw");
-        } else {
-            let _ = writeln!(ir, "  %tlim = call i64 @llvm.usub.sat.i64(i64 %tlw, i64 {})", w - 1);
-            let _ = writeln!(ir, "  %tok = icmp ult i64 %toff, %tlim");
-        }
-        let _ = writeln!(ir, "  br i1 %tok, label %tlb_hit, label %slow, !prof !1");
-        let _ = writeln!(ir, "tlb_hit:");
-        let _ = writeln!(ir, "  %p_tha = getelementptr inbounds %CondorRegion, ptr %tp, i32 0, i32 3");
-        let _ = writeln!(ir, "  %tha = load i64, ptr %p_tha, align 8");
-        let _ = writeln!(ir, "  %thaddr = add i64 %tha, %toff");
-        let _ = writeln!(ir, "  %thptr = inttoptr i64 %thaddr to ptr");
-        if w == 8 {
-            let _ = writeln!(ir, "  store i64 %val, ptr %thptr, align 1");
-        } else {
-            let _ = writeln!(ir, "  %tvt = trunc i64 %val to {}", sty);
-            let _ = writeln!(ir, "  store {} %tvt, ptr %thptr, align 1", sty);
-        }
-        let _ = writeln!(ir, "  ret i32 0");
-        let _ = writeln!(ir, "slow:");
-        let _ = writeln!(ir, "  %p_fn = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 12");
-        let _ = writeln!(ir, "  %fn = load ptr, ptr %p_fn, align 8");
-        let _ = writeln!(ir, "  %rc = call i32 %fn(ptr %ctx, i64 %vaddr, i64 %val, i64 {}, i64 %cu_rem)", w);
-        let _ = writeln!(ir, "  ret i32 %rc");
-        let _ = writeln!(ir, "}}\n");
-    }
+    emit_cache_probe_miss_helpers(ir);
 
     // Compact fast-path load helpers for widths 1, 2, 4, 8
     for (w, lty) in [(1u8, "i8"), (2, "i16"), (4, "i32"), (8, "i64")] {
@@ -2337,10 +2746,9 @@ fn emit_ir_preamble(
             let _ = writeln!(ir, "  %shim = and i64 %shi, -4096");
             let _ = writeln!(ir, "  %goff = or i64 %shim, %sf");
             let _ = writeln!(ir, "  %p_sha = getelementptr inbounds %CondorRegion, ptr %sp, i32 0, i32 3");
-            let _ = writeln!(ir, "  %sha = load i64, ptr %p_sha, align 8");
-            let _ = writeln!(ir, "  %shaddr = add i64 %sha, %goff");
-            let _ = writeln!(ir, "  %shptr = inttoptr i64 %shaddr to ptr");
-            let _ = writeln!(ir, "  %sv_raw = load {}, ptr %shptr, align 1", lty);
+            let _ = writeln!(ir, "  %sha = load ptr, ptr %p_sha, align 8, !alias.scope !10, !noalias !20");
+            let _ = writeln!(ir, "  %shptr = getelementptr i8, ptr %sha, i64 %goff");
+            let _ = writeln!(ir, "  %sv_raw = load {}, ptr %shptr, align 1, !noalias !10", lty);
             if w == 8 {
                 let _ = writeln!(ir, "  %sret1 = insertvalue {{ i64, i32 }} {{ i64 0, i32 0 }}, i64 %sv_raw, 0");
                 let _ = writeln!(ir, "  ret {{ i64, i32 }} %sret1");
@@ -2355,9 +2763,9 @@ fn emit_ir_preamble(
         let _ = writeln!(ir, "  br i1 %ridx_ok, label %check_reg, label %miss, !prof !1");
         let _ = writeln!(ir, "check_reg:");
         let _ = writeln!(ir, "  %rp = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 0, i64 %ridx");
-        let _ = writeln!(ir, "  %vs = load i64, ptr %rp, align 8");
+        let _ = writeln!(ir, "  %vs = load i64, ptr %rp, align 8, !alias.scope !10, !noalias !20");
         let _ = writeln!(ir, "  %p_lr = getelementptr inbounds %CondorRegion, ptr %rp, i32 0, i32 1");
-        let _ = writeln!(ir, "  %lr = load i64, ptr %p_lr, align 8");
+        let _ = writeln!(ir, "  %lr = load i64, ptr %p_lr, align 8, !alias.scope !10, !noalias !20");
         let _ = writeln!(ir, "  %off = sub i64 %vaddr, %vs");
         if w == 1 {
             let _ = writeln!(ir, "  %ok = icmp ult i64 %off, %lr");
@@ -2368,10 +2776,9 @@ fn emit_ir_preamble(
         let _ = writeln!(ir, "  br i1 %ok, label %reg_hit, label %miss, !prof !1");
         let _ = writeln!(ir, "reg_hit:");
         let _ = writeln!(ir, "  %p_ha = getelementptr inbounds %CondorRegion, ptr %rp, i32 0, i32 3");
-        let _ = writeln!(ir, "  %ha = load i64, ptr %p_ha, align 8");
-        let _ = writeln!(ir, "  %haddr = add i64 %ha, %off");
-        let _ = writeln!(ir, "  %hptr = inttoptr i64 %haddr to ptr");
-        let _ = writeln!(ir, "  %v_raw = load {}, ptr %hptr, align 1", lty);
+        let _ = writeln!(ir, "  %ha = load ptr, ptr %p_ha, align 8, !alias.scope !10, !noalias !20");
+        let _ = writeln!(ir, "  %hptr = getelementptr i8, ptr %ha, i64 %off");
+        let _ = writeln!(ir, "  %v_raw = load {}, ptr %hptr, align 1, !noalias !10", lty);
         if w == 8 {
             let _ = writeln!(ir, "  %ret1 = insertvalue {{ i64, i32 }} {{ i64 0, i32 0 }}, i64 %v_raw, 0");
             let _ = writeln!(ir, "  ret {{ i64, i32 }} %ret1");
@@ -2419,14 +2826,13 @@ fn emit_ir_preamble(
             let _ = writeln!(ir, "  %shim = and i64 %shi, -4096");
             let _ = writeln!(ir, "  %goff = or i64 %shim, %sf");
             let _ = writeln!(ir, "  %p_sha = getelementptr inbounds %CondorRegion, ptr %sp, i32 0, i32 3");
-            let _ = writeln!(ir, "  %sha = load i64, ptr %p_sha, align 8");
-            let _ = writeln!(ir, "  %shaddr = add i64 %sha, %goff");
-            let _ = writeln!(ir, "  %shptr = inttoptr i64 %shaddr to ptr");
+            let _ = writeln!(ir, "  %sha = load ptr, ptr %p_sha, align 8, !alias.scope !10, !noalias !20");
+            let _ = writeln!(ir, "  %shptr = getelementptr i8, ptr %sha, i64 %goff");
             if w == 8 {
-                let _ = writeln!(ir, "  store i64 %val, ptr %shptr, align 1");
+                let _ = writeln!(ir, "  store i64 %val, ptr %shptr, align 1, !noalias !10");
             } else {
                 let _ = writeln!(ir, "  %svt = trunc i64 %val to {}", sty);
-                let _ = writeln!(ir, "  store {} %svt, ptr %shptr, align 1", sty);
+                let _ = writeln!(ir, "  store {} %svt, ptr %shptr, align 1, !noalias !10", sty);
             }
             let _ = writeln!(ir, "  ret i32 0");
             let _ = writeln!(ir, "check_idx2:");
@@ -2435,9 +2841,9 @@ fn emit_ir_preamble(
         let _ = writeln!(ir, "  br i1 %ridx_ok, label %check_reg, label %miss, !prof !1");
         let _ = writeln!(ir, "check_reg:");
         let _ = writeln!(ir, "  %rp = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 0, i64 %ridx");
-        let _ = writeln!(ir, "  %vs = load i64, ptr %rp, align 8");
+        let _ = writeln!(ir, "  %vs = load i64, ptr %rp, align 8, !alias.scope !10, !noalias !20");
         let _ = writeln!(ir, "  %p_lw = getelementptr inbounds %CondorRegion, ptr %rp, i32 0, i32 2");
-        let _ = writeln!(ir, "  %lw = load i64, ptr %p_lw, align 8");
+        let _ = writeln!(ir, "  %lw = load i64, ptr %p_lw, align 8, !alias.scope !10, !noalias !20");
         let _ = writeln!(ir, "  %off = sub i64 %vaddr, %vs");
         if w == 1 {
             let _ = writeln!(ir, "  %ok = icmp ult i64 %off, %lw");
@@ -2448,14 +2854,13 @@ fn emit_ir_preamble(
         let _ = writeln!(ir, "  br i1 %ok, label %reg_hit, label %miss, !prof !1");
         let _ = writeln!(ir, "reg_hit:");
         let _ = writeln!(ir, "  %p_ha = getelementptr inbounds %CondorRegion, ptr %rp, i32 0, i32 3");
-        let _ = writeln!(ir, "  %ha = load i64, ptr %p_ha, align 8");
-        let _ = writeln!(ir, "  %haddr = add i64 %ha, %off");
-        let _ = writeln!(ir, "  %hptr = inttoptr i64 %haddr to ptr");
+        let _ = writeln!(ir, "  %ha = load ptr, ptr %p_ha, align 8, !alias.scope !10, !noalias !20");
+        let _ = writeln!(ir, "  %hptr = getelementptr i8, ptr %ha, i64 %off");
         if w == 8 {
-            let _ = writeln!(ir, "  store i64 %val, ptr %hptr, align 1");
+            let _ = writeln!(ir, "  store i64 %val, ptr %hptr, align 1, !noalias !10");
         } else {
             let _ = writeln!(ir, "  %vt = trunc i64 %val to {}", sty);
-            let _ = writeln!(ir, "  store {} %vt, ptr %hptr, align 1", sty);
+            let _ = writeln!(ir, "  store {} %vt, ptr %hptr, align 1, !noalias !10", sty);
         }
         let _ = writeln!(ir, "  ret i32 0");
         let _ = writeln!(ir, "miss:");
@@ -2464,33 +2869,7 @@ fn emit_ir_preamble(
         let _ = writeln!(ir, "}}\n");
     }
 
-    // Compact syscall helper (checks cu_rem < 0 inside!)
-    let _ = writeln!(
-        ir,
-        "define internal fastcc {{ i64, i64, i32 }} @condor_syscall(ptr noalias nocapture %ctx, i32 %idx, i64 %r1, i64 %r2, i64 %r3, i64 %r4, i64 %r5, i64 %cu_rem) noinline {{"
-    );
-    let _ = writeln!(ir, "entry:");
-    let _ = writeln!(ir, "  %oom = icmp slt i64 %cu_rem, 0");
-    let _ = writeln!(ir, "  br i1 %oom, label %ret_oom, label %do_call, !prof !0");
-    let _ = writeln!(ir, "ret_oom:");
-    let _ = writeln!(
-        ir,
-        "  ret {{ i64, i64, i32 }} {{ i64 0, i64 -1, i32 {} }}",
-        EXIT_EXCEEDED_MAX_INSNS
-    );
-    let _ = writeln!(ir, "do_call:");
-    let _ = writeln!(ir, "  %p_fn = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 13");
-    let _ = writeln!(ir, "  %fn = load ptr, ptr %p_fn, align 8");
-    let _ = writeln!(ir, "  %rc = call i32 %fn(ptr %ctx, i32 %idx, i64 %r1, i64 %r2, i64 %r3, i64 %r4, i64 %r5, i64 %cu_rem)");
-    let _ = writeln!(ir, "  %p_cu = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 2");
-    let _ = writeln!(ir, "  %cu_after = load i64, ptr %p_cu, align 8");
-    let _ = writeln!(ir, "  %p_r0 = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 3");
-    let _ = writeln!(ir, "  %r0 = load i64, ptr %p_r0, align 8");
-    let _ = writeln!(ir, "  %v1 = insertvalue {{ i64, i64, i32 }} poison, i64 %r0, 0");
-    let _ = writeln!(ir, "  %v2 = insertvalue {{ i64, i64, i32 }} %v1, i64 %cu_after, 1");
-    let _ = writeln!(ir, "  %v3 = insertvalue {{ i64, i64, i32 }} %v2, i32 %rc, 2");
-    let _ = writeln!(ir, "  ret {{ i64, i64, i32 }} %v3");
-    let _ = writeln!(ir, "}}\n");
+    emit_direct_syscall_helper(ir);
 
     if has_call_reg {
         let cr_sig = if has_arg10 {
@@ -2587,10 +2966,18 @@ pub(crate) fn emit_function(
     let my_extra_in = cc_info.extra_in.get(&cfg.entry_pc).copied().unwrap_or(0);
     let my_arg_mask = cc_info.live_args.get(&cfg.entry_pc).copied().unwrap_or(0);
     let def_params = format_fn_def_params(my_arg_mask, has_arg10);
+    // In Peregrine Tier 2, hint LLVM to inline small hot helper functions (<= 10 basic blocks)
+    // so stack-pointer arguments (`r1 = r10 - K`) collapse directly to caller `%host_r10 - K`
+    // and promote to registers with zero call/CU/bounds-check overhead.
+    let fn_attr = if peregrine.is_some() && cfg.block_starts.len() <= 10 && cfg.entry_pc != snapshot.entry_pc {
+        " inlinehint"
+    } else {
+        ""
+    };
     let _ = writeln!(
         ir,
-        "define {} fastcc %FnRet @sbpf_fn_{}({}) {{",
-        fn_linkage, cfg.entry_pc, def_params
+        "define {} fastcc %FnRet @sbpf_fn_{}({}){} {{",
+        fn_linkage, cfg.entry_pc, def_params, fn_attr
     );
     let _ = writeln!(ir, "entry:");
 
@@ -2607,6 +2994,18 @@ pub(crate) fn emit_function(
             let _ = writeln!(ir, "  store i64 0, ptr %reg_{}, align 8", r);
         }
     }
+    let no_direct_stack = no_direct_stack_flag();
+    if peregrine.is_some() && !version.manual_stack_frame_bump() && !no_direct_stack {
+        let _ = writeln!(ir, "  %depth_ok = icmp ult i64 %depth, {}", max_call_depth);
+        let _ = writeln!(ir, "  call void @llvm.assume(i1 %depth_ok)");
+    }
+    let has_unified_hoff = !version.manual_stack_frame_bump()
+        && !no_direct_stack
+        && cfg.r10_escapes;
+    if has_unified_hoff {
+        let _ = writeln!(ir, "  %dp1 = add nuw nsw i64 %depth, 1");
+        let _ = writeln!(ir, "  %hoff = mul nuw nsw i64 %dp1, {}", stack_frame_size);
+    }
     if has_arg10 {
         if (my_arg_mask & (1u16 << 10)) != 0 {
             let _ = writeln!(ir, "  store i64 %arg10, ptr %reg_10, align 8");
@@ -2614,17 +3013,22 @@ pub(crate) fn emit_function(
             let _ = writeln!(ir, "  store i64 0, ptr %reg_10, align 8");
         }
     } else if cfg.r10_escapes {
-        if peregrine.is_some() {
+        if peregrine.is_some() && has_unified_hoff && stack_frame_bump == stack_frame_size {
+            // Express `%r10v = MM_STACK_START + %hoff` using the exact same `%hoff` as `%host_r10`
+            // so LLVM cancels `MM_STACK_START` in O(1) across inlined stack-pointer callees!
+            let _ = writeln!(ir, "  %r10v = add nuw nsw i64 {}, %hoff", ebpf::MM_STACK_START);
+            let _ = writeln!(ir, "  store i64 %r10v, ptr %reg_10, align 8");
+        } else if peregrine.is_some() {
             let r10_const = ebpf::MM_STACK_START.saturating_add(stack_frame_size);
             if stack_frame_bump == 0 {
                 let _ = writeln!(ir, "  store i64 {}, ptr %reg_10, align 8", r10_const);
             } else {
-                let _ = writeln!(ir, "  %r10b = mul i64 %depth, {}", stack_frame_bump);
-                let _ = writeln!(ir, "  %r10v = add i64 {}, %r10b", r10_const);
+                let _ = writeln!(ir, "  %r10b = mul nuw nsw i64 %depth, {}", stack_frame_bump);
+                let _ = writeln!(ir, "  %r10v = add nuw nsw i64 {}, %r10b", r10_const);
                 let _ = writeln!(ir, "  store i64 %r10v, ptr %reg_10, align 8");
             }
         } else {
-            let _ = writeln!(ir, "  %p_r10i = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 6");
+            let _ = writeln!(ir, "  %p_r10i = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 4");
             let _ = writeln!(ir, "  %r10i = load i64, ptr %p_r10i, align 8");
             if stack_frame_bump == 0 {
                 let _ = writeln!(ir, "  store i64 %r10i, ptr %reg_10, align 8");
@@ -2643,7 +3047,7 @@ pub(crate) fn emit_function(
             let v = next_tmp(tmp);
             let _ = writeln!(
                 ir,
-                "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 16, i64 {}",
+                "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 15, i64 {}",
                 p, slot_i
             );
             let _ = writeln!(ir, "  {} = load i64, ptr {}, align 8", v, p);
@@ -2654,30 +3058,28 @@ pub(crate) fn emit_function(
     }
     let _ = writeln!(ir, "  store i64 %cu_in, ptr %cu_slot, align 8");
 
-    let no_direct_stack = no_direct_stack_flag();
     let mut local_frame_bytes = 0usize;
     if !cfg.r10_escapes {
         if cfg.min_stack_off < 0 {
             local_frame_bytes = ((-cfg.min_stack_off) as usize + 7) & !7;
             let _ = writeln!(ir, "  %local_frame = alloca [{} x i8], align 16", local_frame_bytes);
+            let _ = writeln!(
+                ir,
+                "  call void @llvm.lifetime.start.p0(i64 {}, ptr %local_frame)",
+                local_frame_bytes
+            );
         }
-    } else if !version.manual_stack_frame_bump() && !no_direct_stack {
+    } else if has_unified_hoff {
+        // Pure `ptr` GEP from `ctx.regions[2].host_addr` (zero inttoptr, identical base ptr
+        // to monomorphic bucket-2 accesses -> enables cross-call store-to-load forwarding
+        // in both Condor T1 and Peregrine T2!).
+        let _ = writeln!(ir, "  %p_s2p = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 0, i64 2, i32 3");
         if peregrine.is_some() {
-            // Pure `ptr` GEP from `ctx.regions[2].host_addr` (zero inttoptr, identical base ptr
-            // to monomorphic bucket-2 accesses -> enables cross-call store-to-load forwarding!).
-            let _ = writeln!(ir, "  %p_s2p = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 0, i64 2, i32 3");
             let _ = writeln!(ir, "  %s2_ha = load ptr, ptr %p_s2p, align 8, !alias.scope !10, !noalias !20, !invariant.load !30");
-            let _ = writeln!(ir, "  %dp1 = add i64 %depth, 1");
-            let _ = writeln!(ir, "  %hoff = mul i64 %dp1, {}", stack_frame_size);
-            let _ = writeln!(ir, "  %host_r10 = getelementptr inbounds i8, ptr %s2_ha, i64 %hoff");
         } else {
-            let _ = writeln!(ir, "  %p_shost = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 7");
-            let _ = writeln!(ir, "  %shost = load i64, ptr %p_shost, align 8");
-            let _ = writeln!(ir, "  %dp1 = add i64 %depth, 1");
-            let _ = writeln!(ir, "  %hoff = mul i64 %dp1, {}", stack_frame_size);
-            let _ = writeln!(ir, "  %hr10_i = add i64 %shost, %hoff");
-            let _ = writeln!(ir, "  %host_r10 = inttoptr i64 %hr10_i to ptr");
+            let _ = writeln!(ir, "  %s2_ha = load ptr, ptr %p_s2p, align 8, !alias.scope !10, !noalias !20");
         }
+        let _ = writeln!(ir, "  %host_r10 = getelementptr inbounds i8, ptr %s2_ha, i64 %hoff");
     }
 
     let _ = writeln!(ir, "  br label %bb_{}", cfg.entry_pc);
@@ -2691,6 +3093,10 @@ pub(crate) fn emit_function(
         let mut pending_insns: i64 = 0;
         let mut terminated = false;
         let mut const_regs: [Option<u64>; 11] = [None; 11];
+        let mut r10_off_regs: [Option<i32>; 11] = [None; 11];
+        if !no_direct_stack && !version.manual_stack_frame_bump() {
+            r10_off_regs[10] = Some(0);
+        }
 
         let next_block_start = block_list.get(bi + 1).copied().unwrap_or(usize::MAX);
 
@@ -2711,17 +3117,22 @@ pub(crate) fn emit_function(
 
             // 1. Loads
             if let Some(width) = is_load_op(insn.op, version) {
-                let is_direct_stack = !no_direct_stack
-                    && !version.manual_stack_frame_bump()
-                    && insn.src == 10
-                    && (-(stack_frame_size as i32) <= insn.off as i32)
-                    && ((insn.off as i32) + (width as i32) <= 0);
+                let direct_stack_off = if !no_direct_stack && !version.manual_stack_frame_bump() {
+                    r10_off_regs[insn.src as usize]
+                        .and_then(|base_off| base_off.checked_add(insn.off as i32))
+                        .filter(|&tot| {
+                            tot >= -(stack_frame_size as i32)
+                                && tot.checked_add(width as i32).is_some_and(|end| end <= 0)
+                        })
+                } else {
+                    None
+                };
                 let lty = width_to_llvm_ty(width);
-                if is_direct_stack {
+                if let Some(stk_off) = direct_stack_off {
                     stats.direct_stack_ops += 1;
                     let ptr_v = next_tmp(tmp);
                     if !cfg.r10_escapes {
-                        let idx = (local_frame_bytes as i32) + (insn.off as i32);
+                        let idx = (local_frame_bytes as i32) + stk_off;
                         let _ = writeln!(
                             ir,
                             "  {} = getelementptr inbounds [{} x i8], ptr %local_frame, i64 0, i64 {}",
@@ -2735,7 +3146,7 @@ pub(crate) fn emit_function(
                         let _ = writeln!(
                             ir,
                             "  {} = getelementptr i8, ptr %host_r10, i64 {}",
-                            ptr_v, insn.off
+                            ptr_v, stk_off
                         );
                         let val_v = next_tmp(tmp);
                         if use_scoped_stk {
@@ -2751,6 +3162,7 @@ pub(crate) fn emit_function(
                         let _ = writeln!(ir, "  store i64 {}, ptr %reg_{}, align 8", ext_v, insn.dst);
                     }
                     const_regs[insn.dst as usize] = None;
+                    r10_off_regs[insn.dst as usize] = None;
                 } else if let Some(folded_val) = peregrine.as_deref().and_then(|p| {
                     let base = const_regs[insn.src as usize]?;
                     let addr = base.wrapping_add(insn.off as i64 as u64);
@@ -2762,8 +3174,25 @@ pub(crate) fn emit_function(
                         folded_val as i64, insn.dst
                     );
                     const_regs[insn.dst as usize] = Some(folded_val);
-                } else if let Some((bucket, scope_id, noalias_id, is_inv, is_gapped)) =
-                    peregrine.as_deref().and_then(|p| p.monomorphic_load_spec(pc, fn_is_large))
+                    r10_off_regs[insn.dst as usize] = None;
+                } else if let Some((bucket, scope_id, noalias_id, is_inv, is_gapped, use_const_start)) =
+                    peregrine
+                        .as_deref()
+                        .and_then(|p| p.monomorphic_load_spec(pc, fn_is_large))
+                        .or_else(|| {
+                            if !no_direct_stack
+                                && version.manual_stack_frame_bump()
+                                && insn.src == 10
+                            {
+                                if peregrine.is_some() {
+                                    Some((2, 12, 22, false, false, true))
+                                } else {
+                                    Some((2, 0, 10, false, false, true))
+                                }
+                            } else {
+                                None
+                            }
+                        })
                 {
                     stats.general_mem_ops += 1;
                     let base_v = load_reg(ir, insn.src, tmp);
@@ -2784,7 +3213,7 @@ pub(crate) fn emit_function(
                     let err_lbl = format!("mlerr_{}_{}", pc, *tmp);
                     let mok_lbl = format!("mlmok_{}_{}", pc, *tmp);
                     let done_lbl = format!("mldon_{}_{}", pc, *tmp);
-                    let ctx_md = if is_inv || bucket == 2 {
+                    let ctx_md = if scope_id != 0 && (is_inv || bucket == 2) {
                         "!alias.scope !10, !noalias !20, !invariant.load !30"
                     } else {
                         "!alias.scope !10, !noalias !20"
@@ -2801,6 +3230,16 @@ pub(crate) fn emit_function(
                         plr, rp
                     );
                     let _ = writeln!(ir, "  {} = load i64, ptr {}, align 8, {}", lr, plr, ctx_md);
+                    if scope_id != 0
+                        && bucket == 2
+                        && !version.manual_stack_frame_bump()
+                        && !no_direct_stack
+                    {
+                        let s2_min = max_call_depth.saturating_mul(stack_frame_size);
+                        let s2_ok = next_tmp(tmp);
+                        let _ = writeln!(ir, "  {} = icmp uge i64 {}, {}", s2_ok, lr, s2_min);
+                        let _ = writeln!(ir, "  call void @llvm.assume(i1 {})", s2_ok);
+                    }
 
                     let host_off = if is_gapped {
                         let sf = next_tmp(tmp);
@@ -2823,11 +3262,15 @@ pub(crate) fn emit_function(
                         let _ = writeln!(ir, "  {} = or i64 {}, {}", goff, shim, sf);
                         goff
                     } else {
-                        let const_start = match bucket {
-                            2 => Some(ebpf::MM_STACK_START),
-                            3 => Some(ebpf::MM_HEAP_START),
-                            4 => Some(ebpf::MM_INPUT_START),
-                            _ => None,
+                        let const_start = if use_const_start {
+                            match bucket {
+                                2 => Some(ebpf::MM_STACK_START),
+                                3 => Some(ebpf::MM_HEAP_START),
+                                4 => Some(ebpf::MM_INPUT_START),
+                                _ => None,
+                            }
+                        } else {
+                            None
                         };
                         if let Some(vs_c) = const_start {
                             let _ = writeln!(ir, "  {} = sub i64 {}, {}", off_v, addr_v, vs_c);
@@ -2869,7 +3312,13 @@ pub(crate) fn emit_function(
                         "  {} = getelementptr inbounds i8, ptr {}, i64 {}",
                         hptr, ha, host_off
                     );
-                    if is_inv {
+                    if scope_id == 0 {
+                        let _ = writeln!(
+                            ir,
+                            "  {} = load {}, ptr {}, align 1, !noalias !{}",
+                            raw_v, lty, hptr, noalias_id
+                        );
+                    } else if is_inv {
                         let _ = writeln!(
                             ir,
                             "  {} = load {}, ptr {}, align 1, !alias.scope !{}, !noalias !{}, !invariant.load !30",
@@ -2891,10 +3340,15 @@ pub(crate) fn emit_function(
                     let val = next_tmp(tmp);
                     let rc = next_tmp(tmp);
                     let is_err = next_tmp(tmp);
+                    let miss_helper = if bucket == 4 && !use_const_start {
+                        "condor_load_miss"
+                    } else {
+                        "condor_load"
+                    };
                     let _ = writeln!(
                         ir,
-                        "  {} = call fastcc {{ i64, i32 }} @condor_load_{}(ptr %ctx, i64 {}, i64 {}) cold",
-                        res, width, addr_v, c1
+                        "  {} = call fastcc {{ i64, i32 }} @{}_{}(ptr %ctx, i64 {}, i64 {}) cold",
+                        res, miss_helper, width, addr_v, c1
                     );
                     let _ = writeln!(ir, "  {} = extractvalue {{ i64, i32 }} {}, 0", val, res);
                     let _ = writeln!(ir, "  {} = extractvalue {{ i64, i32 }} {}, 1", rc, res);
@@ -2909,6 +3363,7 @@ pub(crate) fn emit_function(
                     let _ = writeln!(ir, "  br label %{}", done_lbl);
                     let _ = writeln!(ir, "{}:", done_lbl);
                     const_regs[insn.dst as usize] = None;
+                    r10_off_regs[insn.dst as usize] = None;
                 } else {
                     stats.general_mem_ops += 1;
                     let base_v = load_reg(ir, insn.src, tmp);
@@ -2924,10 +3379,15 @@ pub(crate) fn emit_function(
                     let ok_lbl = format!("ldok_{}_{}", pc, *tmp);
                     let err_lbl = format!("lder_{}_{}", pc, *tmp);
                     let res = next_tmp(tmp);
+                    let helper = if peregrine.as_deref().is_some_and(|p| p.is_direct_mapped_input_op(pc)) {
+                        "condor_load_miss"
+                    } else {
+                        "condor_load"
+                    };
                     let _ = writeln!(
                         ir,
-                        "  {} = call fastcc {{ i64, i32 }} @condor_load_{}(ptr %ctx, i64 {}, i64 {})",
-                        res, width, addr_v, c1
+                        "  {} = call fastcc {{ i64, i32 }} @{}_{}(ptr %ctx, i64 {}, i64 {})",
+                        res, helper, width, addr_v, c1
                     );
                     let _ = writeln!(ir, "  {} = extractvalue {{ i64, i32 }} {}, 0", val, res);
                     let _ = writeln!(ir, "  {} = extractvalue {{ i64, i32 }} {}, 1", rc, res);
@@ -2940,6 +3400,7 @@ pub(crate) fn emit_function(
                     let _ = writeln!(ir, "{}:", ok_lbl);
                     let _ = writeln!(ir, "  store i64 {}, ptr %reg_{}, align 8", val, insn.dst);
                     const_regs[insn.dst as usize] = None;
+                    r10_off_regs[insn.dst as usize] = None;
                 }
                 pc += insn.slots;
                 continue;
@@ -2947,11 +3408,16 @@ pub(crate) fn emit_function(
 
             // 2. Stores
             if let Some((width, is_reg)) = is_store_op(insn.op, version) {
-                let is_direct_stack = !no_direct_stack
-                    && !version.manual_stack_frame_bump()
-                    && insn.dst == 10
-                    && (-(stack_frame_size as i32) <= insn.off as i32)
-                    && ((insn.off as i32) + (width as i32) <= 0);
+                let direct_stack_off = if !no_direct_stack && !version.manual_stack_frame_bump() {
+                    r10_off_regs[insn.dst as usize]
+                        .and_then(|base_off| base_off.checked_add(insn.off as i32))
+                        .filter(|&tot| {
+                            tot >= -(stack_frame_size as i32)
+                                && tot.checked_add(width as i32).is_some_and(|end| end <= 0)
+                        })
+                } else {
+                    None
+                };
                 let sty = width_to_llvm_ty(width);
                 let val64 = if is_reg {
                     load_reg(ir, insn.src, tmp)
@@ -2959,12 +3425,12 @@ pub(crate) fn emit_function(
                     format!("{}", insn.imm)
                 };
 
-                if is_direct_stack {
+                if let Some(stk_off) = direct_stack_off {
                     stats.direct_stack_ops += 1;
                     let val_trunc = trunc_from_i64(ir, &val64, width, tmp);
                     let ptr_v = next_tmp(tmp);
                     if !cfg.r10_escapes {
-                        let idx = (local_frame_bytes as i32) + (insn.off as i32);
+                        let idx = (local_frame_bytes as i32) + stk_off;
                         let _ = writeln!(
                             ir,
                             "  {} = getelementptr inbounds [{} x i8], ptr %local_frame, i64 0, i64 {}",
@@ -2975,7 +3441,7 @@ pub(crate) fn emit_function(
                         let _ = writeln!(
                             ir,
                             "  {} = getelementptr i8, ptr %host_r10, i64 {}",
-                            ptr_v, insn.off
+                            ptr_v, stk_off
                         );
                         if use_scoped_stk {
                             let _ = writeln!(
@@ -2987,8 +3453,24 @@ pub(crate) fn emit_function(
                             let _ = writeln!(ir, "  store {} {}, ptr {}, align 1", sty, val_trunc, ptr_v);
                         }
                     }
-                } else if let Some((bucket, scope_id, noalias_id, is_gapped)) =
-                    peregrine.as_deref().and_then(|p| p.monomorphic_store_spec(pc, fn_is_large))
+                } else if let Some((bucket, scope_id, noalias_id, is_gapped, use_const_start)) =
+                    peregrine
+                        .as_deref()
+                        .and_then(|p| p.monomorphic_store_spec(pc, fn_is_large))
+                        .or_else(|| {
+                            if !no_direct_stack
+                                && version.manual_stack_frame_bump()
+                                && insn.dst == 10
+                            {
+                                if peregrine.is_some() {
+                                    Some((2, 12, 22, false, true))
+                                } else {
+                                    Some((2, 0, 10, false, true))
+                                }
+                            } else {
+                                None
+                            }
+                        })
                 {
                     stats.general_mem_ops += 1;
                     let c0 = next_tmp(tmp);
@@ -3013,7 +3495,7 @@ pub(crate) fn emit_function(
                     let miss_lbl = format!("msmis_{}_{}", pc, *tmp);
                     let err_lbl = format!("mserr_{}_{}", pc, *tmp);
                     let done_lbl = format!("msdon_{}_{}", pc, *tmp);
-                    let ctx_md = if bucket == 2 {
+                    let ctx_md = if scope_id != 0 && bucket == 2 {
                         "!alias.scope !10, !noalias !20, !invariant.load !30"
                     } else {
                         "!alias.scope !10, !noalias !20"
@@ -3030,6 +3512,16 @@ pub(crate) fn emit_function(
                         plw, rp
                     );
                     let _ = writeln!(ir, "  {} = load i64, ptr {}, align 8, {}", lw, plw, ctx_md);
+                    if scope_id != 0
+                        && bucket == 2
+                        && !version.manual_stack_frame_bump()
+                        && !no_direct_stack
+                    {
+                        let s2_min = max_call_depth.saturating_mul(stack_frame_size);
+                        let s2_ok = next_tmp(tmp);
+                        let _ = writeln!(ir, "  {} = icmp uge i64 {}, {}", s2_ok, lw, s2_min);
+                        let _ = writeln!(ir, "  call void @llvm.assume(i1 {})", s2_ok);
+                    }
                     let _ = writeln!(ir, "  {} = icmp sge i64 {}, 0", not_oom, c1);
 
                     let host_off = if is_gapped {
@@ -3054,11 +3546,15 @@ pub(crate) fn emit_function(
                         let _ = writeln!(ir, "  {} = or i64 {}, {}", goff, shim, sf);
                         goff
                     } else {
-                        let const_start = match bucket {
-                            2 => Some(ebpf::MM_STACK_START),
-                            3 => Some(ebpf::MM_HEAP_START),
-                            4 => Some(ebpf::MM_INPUT_START),
-                            _ => None,
+                        let const_start = if use_const_start {
+                            match bucket {
+                                2 => Some(ebpf::MM_STACK_START),
+                                3 => Some(ebpf::MM_HEAP_START),
+                                4 => Some(ebpf::MM_INPUT_START),
+                                _ => None,
+                            }
+                        } else {
+                            None
                         };
                         if let Some(vs_c) = const_start {
                             let _ = writeln!(ir, "  {} = sub i64 {}, {}", off_v, addr_v, vs_c);
@@ -3101,20 +3597,33 @@ pub(crate) fn emit_function(
                         hptr, ha, host_off
                     );
                     let val_trunc = trunc_from_i64(ir, &val64, width, tmp);
-                    let _ = writeln!(
-                        ir,
-                        "  store {} {}, ptr {}, align 1, !alias.scope !{}, !noalias !{}",
-                        sty, val_trunc, hptr, scope_id, noalias_id
-                    );
+                    if scope_id == 0 {
+                        let _ = writeln!(
+                            ir,
+                            "  store {} {}, ptr {}, align 1, !noalias !{}",
+                            sty, val_trunc, hptr, noalias_id
+                        );
+                    } else {
+                        let _ = writeln!(
+                            ir,
+                            "  store {} {}, ptr {}, align 1, !alias.scope !{}, !noalias !{}",
+                            sty, val_trunc, hptr, scope_id, noalias_id
+                        );
+                    }
                     let _ = writeln!(ir, "  br label %{}", done_lbl);
 
                     let _ = writeln!(ir, "{}:", miss_lbl);
                     let rc = next_tmp(tmp);
                     let is_err = next_tmp(tmp);
+                    let miss_helper = if bucket == 4 && !use_const_start {
+                        "condor_store_miss"
+                    } else {
+                        "condor_store"
+                    };
                     let _ = writeln!(
                         ir,
-                        "  {} = call fastcc i32 @condor_store_{}(ptr %ctx, i64 {}, i64 {}, i64 {}) cold",
-                        rc, width, addr_v, val64, c1
+                        "  {} = call fastcc i32 @{}_{}(ptr %ctx, i64 {}, i64 {}, i64 {}) cold",
+                        rc, miss_helper, width, addr_v, val64, c1
                     );
                     let _ = writeln!(ir, "  {} = icmp ne i32 {}, 0", is_err, rc);
                     let _ = writeln!(ir, "  br i1 {}, label %{}, label %{}, !prof !0", is_err, err_lbl, done_lbl);
@@ -3136,10 +3645,18 @@ pub(crate) fn emit_function(
                     let addr_v = next_tmp(tmp);
                     let _ = writeln!(ir, "  {} = add i64 {}, {}", addr_v, base_v, insn.off as i64);
                     let rc = next_tmp(tmp);
+                    let is_dm_inp = peregrine
+                        .as_deref()
+                        .is_some_and(|p| p.is_direct_mapped_input_op(pc));
+                    let st_helper = if is_dm_inp {
+                        "condor_store_miss"
+                    } else {
+                        "condor_store"
+                    };
                     let _ = writeln!(
                         ir,
-                        "  {} = call fastcc i32 @condor_store_{}(ptr %ctx, i64 {}, i64 {}, i64 {})",
-                        rc, width, addr_v, val64, c1
+                        "  {} = call fastcc i32 @{}_{}(ptr %ctx, i64 {}, i64 {}, i64 {})",
+                        rc, st_helper, width, addr_v, val64, c1
                     );
                     let is_err = next_tmp(tmp);
                     let ok_lbl = format!("stok_{}_{}", pc, *tmp);
@@ -3160,6 +3677,7 @@ pub(crate) fn emit_function(
             if insn.op == ebpf::LD_DW_IMM && !version.disable_lddw() {
                 let _ = writeln!(ir, "  store i64 {}, ptr %reg_{}, align 8", insn.imm, insn.dst);
                 const_regs[insn.dst as usize] = Some(insn.imm as u64);
+                r10_off_regs[insn.dst as usize] = None;
                 pc += insn.slots;
                 continue;
             }
@@ -3170,6 +3688,7 @@ pub(crate) fn emit_function(
                 let _ = writeln!(ir, "  {} = or i64 {}, {}", res, d, hi as i64);
                 let _ = writeln!(ir, "  store i64 {}, ptr %reg_{}, align 8", res, insn.dst);
                 const_regs[insn.dst as usize] = const_regs[insn.dst as usize].map(|lo| lo | hi);
+                r10_off_regs[insn.dst as usize] = None;
                 pc += insn.slots;
                 continue;
             }
@@ -3185,13 +3704,20 @@ pub(crate) fn emit_function(
                             let p = next_tmp(tmp);
                             let _ = writeln!(
                                 ir,
-                                "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 15, i64 {}",
+                                "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 14, i64 {}",
                                 p,
                                 r - 1
                             );
                             let _ = writeln!(ir, "  store i64 {}, ptr {}, align 8", rv, p);
                         }
                     }
+                }
+                if local_frame_bytes > 0 {
+                    let _ = writeln!(
+                        ir,
+                        "  call void @llvm.lifetime.end.p0(i64 {}, ptr %local_frame)",
+                        local_frame_bytes
+                    );
                 }
                 let cu = next_tmp(tmp);
                 let _ = writeln!(ir, "  {} = load i64, ptr %cu_slot, align 8", cu);
@@ -3279,6 +3805,7 @@ pub(crate) fn emit_function(
             if insn.op == ebpf::CALL_IMM {
                 for r in 0..=5 {
                     const_regs[r] = None;
+                    r10_off_regs[r] = None;
                 }
                 match resolve_call_imm(&insn, version, snapshot, num_insns) {
                     CallTarget::Syscall(key, _, noreturn) => {
@@ -3334,6 +3861,7 @@ pub(crate) fn emit_function(
             if insn.op == ebpf::CALL_REG {
                 for r in 0..=5 {
                     const_regs[r] = None;
+                    r10_off_regs[r] = None;
                 }
                 stats.indirect_calls += 1;
                 emit_cu_check_and_deduct(ir, pending_insns, pc, tmp);
@@ -3362,15 +3890,32 @@ pub(crate) fn emit_function(
             emit_alu(ir, &insn, version, pc, pending_insns, tmp);
             if insn.op == ebpf::MOV64_IMM {
                 const_regs[insn.dst as usize] = Some(insn.imm as u64);
+                r10_off_regs[insn.dst as usize] = None;
             } else if insn.op == ebpf::MOV32_IMM {
                 const_regs[insn.dst as usize] = Some((insn.imm as u32) as u64);
+                r10_off_regs[insn.dst as usize] = None;
             } else if insn.op == ebpf::MOV64_REG {
                 const_regs[insn.dst as usize] = const_regs[insn.src as usize];
+                r10_off_regs[insn.dst as usize] = r10_off_regs[insn.src as usize];
             } else if insn.op == ebpf::ADD64_IMM {
                 const_regs[insn.dst as usize] =
                     const_regs[insn.dst as usize].map(|v| v.wrapping_add(insn.imm as u64));
+                r10_off_regs[insn.dst as usize] = r10_off_regs[insn.dst as usize].and_then(|o| {
+                    <i32 as std::convert::TryFrom<i64>>::try_from(insn.imm)
+                        .ok()
+                        .and_then(|d| o.checked_add(d))
+                });
+            } else if insn.op == ebpf::SUB64_IMM {
+                const_regs[insn.dst as usize] =
+                    const_regs[insn.dst as usize].map(|v| v.wrapping_sub(insn.imm as u64));
+                r10_off_regs[insn.dst as usize] = r10_off_regs[insn.dst as usize].and_then(|o| {
+                    <i32 as std::convert::TryFrom<i64>>::try_from(insn.imm)
+                        .ok()
+                        .and_then(|d| o.checked_sub(d))
+                });
             } else if (insn.dst as usize) < 11 {
                 const_regs[insn.dst as usize] = None;
+                r10_off_regs[insn.dst as usize] = None;
             }
             pc += insn.slots;
         }
@@ -3382,6 +3927,13 @@ pub(crate) fn emit_function(
 
     // Single shared error return block per function
     let _ = writeln!(ir, "fn_err:");
+    if local_frame_bytes > 0 {
+        let _ = writeln!(
+            ir,
+            "  call void @llvm.lifetime.end.p0(i64 {}, ptr %local_frame)",
+            local_frame_bytes
+        );
+    }
     let _ = writeln!(ir, "  %ec_final = load i32, ptr %err_code, align 4");
     let _ = writeln!(ir, "  %cu_final = load i64, ptr %err_cu, align 8");
     let _ = writeln!(ir, "  %er1 = insertvalue %FnRet {{ i64 0, i64 0, i32 0 }}, i64 %cu_final, 1");
@@ -3510,7 +4062,7 @@ fn emit_internal_call(
                 let p = next_tmp(tmp);
                 let _ = writeln!(
                     ir,
-                    "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 16, i64 {}",
+                    "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 15, i64 {}",
                     p, slot_i
                 );
                 let _ = writeln!(ir, "  store i64 {}, ptr {}, align 8", rv, p);
@@ -3532,7 +4084,7 @@ fn emit_internal_call(
         let fn_v = next_tmp(tmp);
         let _ = writeln!(
             ir,
-            "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 17",
+            "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 12",
             p_tbl
         );
         let _ = writeln!(
@@ -3581,7 +4133,7 @@ fn emit_internal_call(
                 let rv = next_tmp(tmp);
                 let _ = writeln!(
                     ir,
-                    "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 15, i64 {}",
+                    "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 14, i64 {}",
                     p,
                     r - 1
                 );
@@ -3624,7 +4176,7 @@ fn emit_indirect_call(
                 let p = next_tmp(tmp);
                 let _ = writeln!(
                     ir,
-                    "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 16, i64 {}",
+                    "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 15, i64 {}",
                     p, slot_i
                 );
                 let _ = writeln!(ir, "  store i64 {}, ptr {}, align 8", rv, p);
@@ -3676,7 +4228,7 @@ fn emit_indirect_call(
                 let rv = next_tmp(tmp);
                 let _ = writeln!(
                     ir,
-                    "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 15, i64 {}",
+                    "  {} = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 14, i64 {}",
                     p,
                     r - 1
                 );
@@ -4107,7 +4659,7 @@ fn emit_entry_wrapper(
     let _ = writeln!(ir, "  %cu0 = load i64, ptr %p_cu, align 8");
     let entry_arg_mask = cc_info.live_args.get(&entry_pc).copied().unwrap_or(0);
     if has_arg10 && (entry_arg_mask & (1u16 << 10)) != 0 {
-        let _ = writeln!(ir, "  %p_r10 = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 6");
+        let _ = writeln!(ir, "  %p_r10 = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 4");
         let _ = writeln!(ir, "  %r10 = load i64, ptr %p_r10, align 8");
     }
     let mut call_args = String::from("ptr %ctx, i64 %cu0, i64 0");
@@ -4125,8 +4677,6 @@ fn emit_entry_wrapper(
     let _ = writeln!(ir, "  store i64 %cu1, ptr %p_cu, align 8");
     let _ = writeln!(ir, "  %p_r0 = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 3");
     let _ = writeln!(ir, "  store i64 %r0, ptr %p_r0, align 8");
-    let _ = writeln!(ir, "  %p_ec = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 4");
-    let _ = writeln!(ir, "  store i32 %ec, ptr %p_ec, align 4");
     let _ = writeln!(ir, "  ret i32 %ec");
     let _ = writeln!(ir, "}}");
 
@@ -4271,7 +4821,7 @@ fn compile_snapshot_with_opt(
                         let t1 = Instant::now();
                         let rem = timeout.saturating_sub(t_total.elapsed());
                         let mut opt_cmd = Command::new("opt");
-                        opt_cmd.arg(pass_arg);
+                        opt_cmd.arg(pass_arg).arg("-mcpu=native");
                         if let Some(thr) = inline_thr {
                             opt_cmd.arg(thr);
                         }
@@ -4396,6 +4946,7 @@ fn compile_snapshot_with_opt(
         tier1_fn_ptrs,
         tier1_call_reg_ptr,
         meta: lifted.meta,
+        budget_counted: false,
         lib_handle: handle,
         entry_fn,
         temp_dir,
