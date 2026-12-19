@@ -1,0 +1,19 @@
+================================================================================================
+PURE STEADY-STATE WALL-CLOCK DELTA (end - start, ZERO cold-start warmup contamination)
+Window: elapsed 315.0s -> 585.0s (+270.0s) | events +2,296,277
+------------------------------------------------------------------------------------------------
+COHORT / ARM                        CALLS      M_CU   NS/1K_CU    vs T0    vs T1
+-- WHOLE-CHAIN (all progs) --
+  Arm T0 (Parrot-opt)             786,802   15025.7     1639.2    1.00x    0.00x
+  Arm T1 (Condor)                 786,818   15046.0     1103.4    1.49x    1.00x
+  Arm T2 (Peregrine)              722,657   14207.9     1023.0    1.60x    1.08x
+-- PROMOTED T1+ (warm progs) --
+  Arm T0 (Parrot-opt)             755,377   14752.2     1569.5    1.00x    0.00x
+  Arm T1 (Condor)                 757,394   14826.4     1025.8    1.53x    1.00x
+  Arm T2 (Peregrine)              695,627   13988.3      936.3    1.68x    1.10x
+-- PEREGRINE T2+ (T2 progs) --
+  Arm T0 (Parrot-opt)             449,567   14269.5     1476.8    1.00x    0.00x
+  Arm T1 (Condor)                 448,437   14336.1      947.5    1.56x    1.00x
+  Arm T2 (Peregrine)              421,072   13616.4      853.8    1.73x    1.11x
+  Peregrine Pure T2 Hits          358,009   13358.2      812.4    1.82x    1.17x  (98.1% T2 CU)
+================================================================================================

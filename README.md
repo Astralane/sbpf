@@ -100,6 +100,13 @@ Here are the steps to follow to run an SBPF:
 - To build run `cargo build`
 - To test run `cargo test`
 
+## Aviary Multi-Tier Compiler & Zen 5 Microarchitecture Study
+
+This fork includes **Aviary**, a deterministic multi-tier LLVM JIT (`Condor T1` at `-O2` and profile-guided `Peregrine T2` at `-O3`) layered above the baseline `Parrot-Opt` (`T0`) template JIT. Evaluated on **2,299 consecutive real Solana mainnet slots** (~5.10M executions, 102.6B CU per pass) and **live Solana mainnet steady-state** on an AMD EPYC 9275F (Zen 5) with 0%-multiplexed hardware PMU counters, Aviary achieves **2.04×** speedup over `Parrot-Opt` on saturated replay `Peregrine T2` hits (**1.82×** live mainnet steady-state, **2.09×** vs upstream Legacy JIT, **3.04×** vs initial Parrot OG, **2.48×–3.45×** on isolated microbenchmarks) with **0 mismatches** and bit-exact consensus bank hash.
+
+- Study overview & figure gallery: [`study/README.md`](study/README.md)
+- Full Zen 5 microarchitecture study: [`study/MICROARCHITECTURE_STUDY.md`](study/MICROARCHITECTURE_STUDY.md)
+
 ## License
 
 Following the effort of the Rust language project itself in order to ease

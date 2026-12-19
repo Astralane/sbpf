@@ -1,0 +1,3446 @@
+{
+  "elapsed_secs": 420.023400511,
+  "unix_ts": 1797574751,
+  "total_events": 5397504,
+  "programs_seen": 1187,
+  "dropped_batches": 0,
+  "pgo_samples": 1419,
+  "ab_mode": "Window",
+  "ab_window_secs": 15,
+  "compile_threads": 6,
+  "max_t1": 200,
+  "t1_ready": 200,
+  "t1_compiling": 0,
+  "t1_queued": 0,
+  "t1_failed": 0,
+  "t1_avg_ms": 6180.765,
+  "t2_ready": 168,
+  "t2_compiling": 0,
+  "t2_queued": 0,
+  "t2_failed": 0,
+  "t2_avg_ms": 4702.113095238095,
+  "actual_t0_parrot": {
+    "calls": 2789065,
+    "cu": 39846947244,
+    "self_ns": 107699128964
+  },
+  "actual_t0_legacy": {
+    "calls": 0,
+    "cu": 0,
+    "self_ns": 0
+  },
+  "actual_t1_condor": {
+    "calls": 2026868,
+    "cu": 43767295231,
+    "self_ns": 55790111963
+  },
+  "actual_t2_peregrine": {
+    "calls": 580152,
+    "cu": 24695642234,
+    "self_ns": 21562212400
+  },
+  "whole": [
+    {
+      "calls": 1602547,
+      "cu": 32418634296,
+      "self_ns": 80911468423
+    },
+    {
+      "calls": 1706072,
+      "cu": 33928554215,
+      "self_ns": 52405519721
+    },
+    {
+      "calls": 2087466,
+      "cu": 41962696198,
+      "self_ns": 51734465183
+    }
+  ],
+  "promoted_t1": [
+    {
+      "calls": 984616,
+      "cu": 23582194768,
+      "self_ns": 55075280957
+    },
+    {
+      "calls": 1144679,
+      "cu": 29730691615,
+      "self_ns": 37426295439
+    },
+    {
+      "calls": 1462341,
+      "cu": 38732245850,
+      "self_ns": 39926028924
+    }
+  ],
+  "promoted_t2": [
+    {
+      "calls": 622299,
+      "cu": 20459475564,
+      "self_ns": 46536969974
+    },
+    {
+      "calls": 516796,
+      "cu": 16970112902,
+      "self_ns": 20228557516
+    },
+    {
+      "calls": 810715,
+      "cu": 27361600792,
+      "self_ns": 25847506861
+    }
+  ],
+  "promoted_t2_hits": {
+    "calls": 580152,
+    "cu": 24695642234,
+    "self_ns": 21562212400
+  },
+  "programs": [
+    {
+      "program_id": "zod11Jzp72T6qBbGVJfR38y1pGY3dBK8nSuouD4mMkZ",
+      "t0": {
+        "calls": 241692,
+        "cu": 12935680331,
+        "self_ns": 21978662998
+      },
+      "t1": {
+        "calls": 317066,
+        "cu": 16967833535,
+        "self_ns": 15840294561
+      },
+      "t2": {
+        "calls": 359601,
+        "cu": 19244355404,
+        "self_ns": 13746776717
+      },
+      "t2_pure_hits": {
+        "calls": 295548,
+        "cu": 18011960435,
+        "self_ns": 12528251124
+      },
+      "t1_vs_t0": 1.8200157102773624,
+      "t2_vs_t0": 2.3785620502797444,
+      "t2_vs_t1": 1.2172017581270747,
+      "t2_hit_pct": 82.18775809855924
+    },
+    {
+      "program_id": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+      "t0": {
+        "calls": 69349,
+        "cu": 2565365506,
+        "self_ns": 8502547711
+      },
+      "t1": {
+        "calls": 89468,
+        "cu": 3314631287,
+        "self_ns": 5496330995
+      },
+      "t2": {
+        "calls": 65594,
+        "cu": 2413903684,
+        "self_ns": 3302876043
+      },
+      "t2_pure_hits": {
+        "calls": 26524,
+        "cu": 1788162244,
+        "self_ns": 2277044734
+      },
+      "t1_vs_t0": 1.9987670138008,
+      "t2_vs_t0": 2.3710363129274543,
+      "t2_vs_t1": 1.1760745195033235,
+      "t2_hit_pct": 40.436625301094615
+    },
+    {
+      "program_id": "wfpDbkSXHM1L6DCzWGVacGmRn7Xw16HzN3R3XVT6Y5J",
+      "t0": {
+        "calls": 20689,
+        "cu": 1340480356,
+        "self_ns": 1600420595
+      },
+      "t1": {
+        "calls": 25143,
+        "cu": 1630133530,
+        "self_ns": 1248233644
+      },
+      "t2": {
+        "calls": 36236,
+        "cu": 2349552267,
+        "self_ns": 1572651483
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.559196940154414,
+      "t2_vs_t0": 1.7837184282485963,
+      "t2_vs_t1": 1.1439981584827554,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+      "t0": {
+        "calls": 82420,
+        "cu": 1131027250,
+        "self_ns": 4318456749
+      },
+      "t1": {
+        "calls": 91686,
+        "cu": 1274245331,
+        "self_ns": 2633756988
+      },
+      "t2": {
+        "calls": 85147,
+        "cu": 1164246748,
+        "self_ns": 1839578050
+      },
+      "t2_pure_hits": {
+        "calls": 84010,
+        "cu": 1143496176,
+        "self_ns": 1798686770
+      },
+      "t1_vs_t0": 1.847280542468947,
+      "t2_vs_t0": 2.3570532670025446,
+      "t2_vs_t1": 1.3009322671866097,
+      "t2_hit_pct": 98.66466228992213
+    },
+    {
+      "program_id": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+      "t0": {
+        "calls": 23529,
+        "cu": 759066919,
+        "self_ns": 2885014165
+      },
+      "t1": {
+        "calls": 32928,
+        "cu": 1087232274,
+        "self_ns": 2147260690
+      },
+      "t2": {
+        "calls": 23549,
+        "cu": 749600343,
+        "self_ns": 1239813859
+      },
+      "t2_pure_hits": {
+        "calls": 8091,
+        "cu": 425046844,
+        "self_ns": 647820370
+      },
+      "t1_vs_t0": 1.924444750254552,
+      "t2_vs_t0": 2.287753395548917,
+      "t2_vs_t1": 1.1660549673081109,
+      "t2_hit_pct": 34.358146842753406
+    },
+    {
+      "program_id": "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+      "t0": {
+        "calls": 12039,
+        "cu": 546390532,
+        "self_ns": 557942422
+      },
+      "t1": {
+        "calls": 18350,
+        "cu": 833461624,
+        "self_ns": 565822838
+      },
+      "t2": {
+        "calls": 11249,
+        "cu": 521268047,
+        "self_ns": 301427350
+      },
+      "t2_pure_hits": {
+        "calls": 4218,
+        "cu": 475460232,
+        "self_ns": 237384260
+      },
+      "t1_vs_t0": 1.504150711371056,
+      "t2_vs_t0": 1.765894145840206,
+      "t2_vs_t1": 1.0766778456364339,
+      "t2_hit_pct": 37.49666637034403
+    },
+    {
+      "program_id": "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih",
+      "t0": {
+        "calls": 28323,
+        "cu": 551293491,
+        "self_ns": 1659527335
+      },
+      "t1": {
+        "calls": 32122,
+        "cu": 616270048,
+        "self_ns": 1303203442
+      },
+      "t2": {
+        "calls": 23293,
+        "cu": 436868497,
+        "self_ns": 936099591
+      },
+      "t2_pure_hits": {
+        "calls": 1190,
+        "cu": 396238619,
+        "self_ns": 634148125
+      },
+      "t1_vs_t0": 1.4235095585985624,
+      "t2_vs_t0": 1.4337180599133477,
+      "t2_vs_t1": 0.9851210238614055,
+      "t2_hit_pct": 5.108830979264156
+    },
+    {
+      "program_id": "MAyhSmzXzV1pTf7LsNkrNwkWKTo4ougAJ1PPg47MD4e",
+      "t0": {
+        "calls": 8369,
+        "cu": 523287099,
+        "self_ns": 971027398
+      },
+      "t1": {
+        "calls": 10424,
+        "cu": 649427505,
+        "self_ns": 665913283
+      },
+      "t2": {
+        "calls": 5925,
+        "cu": 373258050,
+        "self_ns": 297235670
+      },
+      "t2_pure_hits": {
+        "calls": 2827,
+        "cu": 349359288,
+        "self_ns": 254342667
+      },
+      "t1_vs_t0": 1.8096911242850808,
+      "t2_vs_t0": 2.283720879592333,
+      "t2_vs_t1": 1.207953928577795,
+      "t2_hit_pct": 47.71308016877637
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "t0": {
+        "calls": 111446,
+        "cu": 276997847,
+        "self_ns": 1788007152
+      },
+      "t1": {
+        "calls": 158574,
+        "cu": 386578887,
+        "self_ns": 1295732480
+      },
+      "t2": {
+        "calls": 151605,
+        "cu": 376694363,
+        "self_ns": 992169587
+      },
+      "t2_pure_hits": {
+        "calls": 101485,
+        "cu": 295745469,
+        "self_ns": 647531596
+      },
+      "t1_vs_t0": 1.9258197852637429,
+      "t2_vs_t0": 2.4507333964320406,
+      "t2_vs_t1": 1.2320352802926833,
+      "t2_hit_pct": 66.94040434022625
+    },
+    {
+      "program_id": "6Vo3245eszAb5wuqEMw8mGdbfRUdKbHhDHP5LcaGuTAB",
+      "t0": {
+        "calls": 2187,
+        "cu": 328168276,
+        "self_ns": 375293791
+      },
+      "t1": {
+        "calls": 1986,
+        "cu": 302899838,
+        "self_ns": 196987369
+      },
+      "t2": {
+        "calls": 1640,
+        "cu": 253218527,
+        "self_ns": 126892780
+      },
+      "t2_pure_hits": {
+        "calls": 1538,
+        "cu": 236021827,
+        "self_ns": 114645258
+      },
+      "t1_vs_t0": 1.7584719500997972,
+      "t2_vs_t0": 2.3012883619497986,
+      "t2_vs_t1": 1.2854377623857542,
+      "t2_hit_pct": 93.78048780487805
+    },
+    {
+      "program_id": "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+      "t0": {
+        "calls": 5675,
+        "cu": 234005140,
+        "self_ns": 1203237659
+      },
+      "t1": {
+        "calls": 7825,
+        "cu": 325748029,
+        "self_ns": 818426236
+      },
+      "t2": {
+        "calls": 4744,
+        "cu": 196967375,
+        "self_ns": 383353694
+      },
+      "t2_pure_hits": {
+        "calls": 3436,
+        "cu": 159504728,
+        "self_ns": 264565745
+      },
+      "t1_vs_t0": 2.0465778654856885,
+      "t2_vs_t0": 2.6494278093803842,
+      "t2_vs_t1": 1.2109666990386214,
+      "t2_hit_pct": 72.42833052276559
+    },
+    {
+      "program_id": "BiSoNHVpsVZW2F7rx2eQ59yQwKxzU5NvBcmKshCSUypi",
+      "t0": {
+        "calls": 8011,
+        "cu": 200877289,
+        "self_ns": 385291185
+      },
+      "t1": {
+        "calls": 10417,
+        "cu": 285340470,
+        "self_ns": 327197799
+      },
+      "t2": {
+        "calls": 6797,
+        "cu": 166036865,
+        "self_ns": 166838443
+      },
+      "t2_pure_hits": {
+        "calls": 2774,
+        "cu": 162634189,
+        "self_ns": 126471163
+      },
+      "t1_vs_t0": 1.6726737179556623,
+      "t2_vs_t0": 1.8647424913327173,
+      "t2_vs_t1": 1.0288895982211428,
+      "t2_hit_pct": 40.81212299543916
+    },
+    {
+      "program_id": "EHbpdi8WraHgjcQebkPTjgRQEHUhiayDr3SXFyc2uPpr",
+      "t0": {
+        "calls": 1473,
+        "cu": 135870027,
+        "self_ns": 396787261
+      },
+      "t1": {
+        "calls": 1321,
+        "cu": 139811358,
+        "self_ns": 169414201
+      },
+      "t2": {
+        "calls": 1254,
+        "cu": 115663518,
+        "self_ns": 146620982
+      },
+      "t2_pure_hits": {
+        "calls": 1254,
+        "cu": 115663518,
+        "self_ns": 146620982
+      },
+      "t1_vs_t0": 2.410053597463543,
+      "t2_vs_t0": 2.1522901170605495,
+      "t2_vs_t1": 0.908296399217306,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+      "t0": {
+        "calls": 7162,
+        "cu": 151472006,
+        "self_ns": 650106872
+      },
+      "t1": {
+        "calls": 5462,
+        "cu": 111984239,
+        "self_ns": 242120198
+      },
+      "t2": {
+        "calls": 7312,
+        "cu": 139522126,
+        "self_ns": 228871564
+      },
+      "t2_pure_hits": {
+        "calls": 2279,
+        "cu": 106849332,
+        "self_ns": 163879921
+      },
+      "t1_vs_t0": 1.9850811367028631,
+      "t2_vs_t0": 2.6622159328056036,
+      "t2_vs_t1": 1.3369532149388899,
+      "t2_hit_pct": 31.167943107221006
+    },
+    {
+      "program_id": "pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ",
+      "t0": {
+        "calls": 23714,
+        "cu": 125009370,
+        "self_ns": 625826954
+      },
+      "t1": {
+        "calls": 18663,
+        "cu": 98791929,
+        "self_ns": 278363874
+      },
+      "t2": {
+        "calls": 18510,
+        "cu": 97430892,
+        "self_ns": 183037606
+      },
+      "t2_pure_hits": {
+        "calls": 18429,
+        "cu": 96726441,
+        "self_ns": 181032891
+      },
+      "t1_vs_t0": 1.7767253182400509,
+      "t2_vs_t0": 2.7006769616341653,
+      "t2_vs_t1": 1.5072798455829297,
+      "t2_hit_pct": 99.56239870340356
+    },
+    {
+      "program_id": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+      "t0": {
+        "calls": 5639,
+        "cu": 110399056,
+        "self_ns": 530121752
+      },
+      "t1": {
+        "calls": 4994,
+        "cu": 97423434,
+        "self_ns": 251635639
+      },
+      "t2": {
+        "calls": 4841,
+        "cu": 93822696,
+        "self_ns": 210026264
+      },
+      "t2_pure_hits": {
+        "calls": 2097,
+        "cu": 81983245,
+        "self_ns": 162433581
+      },
+      "t1_vs_t0": 1.8590948524145752,
+      "t2_vs_t0": 2.13084301711174,
+      "t2_vs_t1": 1.154440980014202,
+      "t2_hit_pct": 43.317496385044414
+    },
+    {
+      "program_id": "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
+      "t0": {
+        "calls": 11525,
+        "cu": 100203604,
+        "self_ns": 664703029
+      },
+      "t1": {
+        "calls": 9784,
+        "cu": 85277246,
+        "self_ns": 310861485
+      },
+      "t2": {
+        "calls": 8114,
+        "cu": 70754555,
+        "self_ns": 200845682
+      },
+      "t2_pure_hits": {
+        "calls": 4081,
+        "cu": 69780609,
+        "self_ns": 182624006
+      },
+      "t1_vs_t0": 1.8197451268211504,
+      "t2_vs_t0": 2.4196918988152425,
+      "t2_vs_t1": 1.3005113454608563,
+      "t2_hit_pct": 50.29578506285433
+    },
+    {
+      "program_id": "DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH",
+      "t0": {
+        "calls": 2910,
+        "cu": 131045450,
+        "self_ns": 279692321
+      },
+      "t1": {
+        "calls": 2785,
+        "cu": 121868117,
+        "self_ns": 156726257
+      },
+      "t2": {
+        "calls": 2623,
+        "cu": 114137124,
+        "self_ns": 128460933
+      },
+      "t2_pure_hits": {
+        "calls": 1339,
+        "cu": 99802228,
+        "self_ns": 103558127
+      },
+      "t1_vs_t0": 1.6596134106593874,
+      "t2_vs_t0": 1.8890241641867815,
+      "t2_vs_t1": 1.1426349770205377,
+      "t2_hit_pct": 51.048417842165456
+    },
+    {
+      "program_id": "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+      "t0": {
+        "calls": 3404,
+        "cu": 103944780,
+        "self_ns": 543479633
+      },
+      "t1": {
+        "calls": 3170,
+        "cu": 106691841,
+        "self_ns": 272509962
+      },
+      "t2": {
+        "calls": 3078,
+        "cu": 102964838,
+        "self_ns": 211219345
+      },
+      "t2_pure_hits": {
+        "calls": 2614,
+        "cu": 95024226,
+        "self_ns": 186800364
+      },
+      "t1_vs_t0": 2.0470545455545555,
+      "t2_vs_t0": 2.558731107151165,
+      "t2_vs_t1": 1.2331646119431448,
+      "t2_hit_pct": 84.92527615334633
+    },
+    {
+      "program_id": "8Tww5R7ZqEH1YNULRsPfhodvpePaeWSj7LiQnSiQ413y",
+      "t0": {
+        "calls": 2726,
+        "cu": 86969981,
+        "self_ns": 243507372
+      },
+      "t1": {
+        "calls": 1922,
+        "cu": 61902426,
+        "self_ns": 88552584
+      },
+      "t2": {
+        "calls": 2167,
+        "cu": 64839049,
+        "self_ns": 74918606
+      },
+      "t2_pure_hits": {
+        "calls": 2167,
+        "cu": 64839049,
+        "self_ns": 74918606
+      },
+      "t1_vs_t0": 1.9572629245247581,
+      "t2_vs_t0": 2.489635534638177,
+      "t2_vs_t1": 1.238056650473289,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+      "t0": {
+        "calls": 3314,
+        "cu": 65965772,
+        "self_ns": 214156334
+      },
+      "t1": {
+        "calls": 3477,
+        "cu": 68712403,
+        "self_ns": 84219722
+      },
+      "t2": {
+        "calls": 2328,
+        "cu": 48374340,
+        "self_ns": 52669891
+      },
+      "t2_pure_hits": {
+        "calls": 817,
+        "cu": 15853516,
+        "self_ns": 14645676
+      },
+      "t1_vs_t0": 2.648705100456331,
+      "t2_vs_t0": 3.0642150771803993,
+      "t2_vs_t1": 1.1056274597001967,
+      "t2_hit_pct": 35.09450171821306
+    },
+    {
+      "program_id": "FLASHX8DrLbgeR8FcfNV1F5krxYcYMUdBkrP1EPBtxB9",
+      "t0": {
+        "calls": 2739,
+        "cu": 68987632,
+        "self_ns": 77154109
+      },
+      "t1": {
+        "calls": 2312,
+        "cu": 61357823,
+        "self_ns": 48913104
+      },
+      "t2": {
+        "calls": 2860,
+        "cu": 76939363,
+        "self_ns": 57995730
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4029188181020253,
+      "t2_vs_t0": 1.4836805015065502,
+      "t2_vs_t1": 1.0575668972163232,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "SAGE2HAwep459SNq61LHvjxPk4pLPEJLoMETef7f7EE",
+      "t0": {
+        "calls": 1197,
+        "cu": 70267983,
+        "self_ns": 265216259
+      },
+      "t1": {
+        "calls": 1133,
+        "cu": 65871692,
+        "self_ns": 121022397
+      },
+      "t2": {
+        "calls": 1063,
+        "cu": 63825893,
+        "self_ns": 99297434
+      },
+      "t2_pure_hits": {
+        "calls": 418,
+        "cu": 27734471,
+        "self_ns": 37002797
+      },
+      "t1_vs_t0": 2.054356099554711,
+      "t2_vs_t0": 2.4023615616211744,
+      "t2_vs_t1": 1.1699491078273627,
+      "t2_hit_pct": 39.322671683913455
+    },
+    {
+      "program_id": "proVF4pMXVaYqmy4NjniPh4pqKNfMmsihgd4wdkCX3u",
+      "t0": {
+        "calls": 1346,
+        "cu": 48706826,
+        "self_ns": 134817438
+      },
+      "t1": {
+        "calls": 1246,
+        "cu": 47152908,
+        "self_ns": 69797037
+      },
+      "t2": {
+        "calls": 957,
+        "cu": 34901170,
+        "self_ns": 46439800
+      },
+      "t2_pure_hits": {
+        "calls": 147,
+        "cu": 24200694,
+        "self_ns": 28752186
+      },
+      "t1_vs_t0": 1.8699402738947568,
+      "t2_vs_t0": 2.0802334770983126,
+      "t2_vs_t1": 1.1001225158640668,
+      "t2_hit_pct": 15.360501567398119
+    },
+    {
+      "program_id": "DRVSpZ2YUYYKgZP8XtLhAGtT1zYSCKzeHfb4DgRnrgqD",
+      "t0": {
+        "calls": 691,
+        "cu": 35145429,
+        "self_ns": 183456015
+      },
+      "t1": {
+        "calls": 827,
+        "cu": 41963294,
+        "self_ns": 155618989
+      },
+      "t2": {
+        "calls": 711,
+        "cu": 35804328,
+        "self_ns": 127020776
+      },
+      "t2_pure_hits": {
+        "calls": 528,
+        "cu": 17476825,
+        "self_ns": 84234151
+      },
+      "t1_vs_t0": 1.4075702818069127,
+      "t2_vs_t0": 1.4435478488965887,
+      "t2_vs_t1": 1.0612732770599191,
+      "t2_hit_pct": 74.26160337552743
+    },
+    {
+      "program_id": "ojh19ojaKduoJZuaJADhcVGp4xt1TcdAvZmpVsCorch",
+      "t0": {
+        "calls": 4781,
+        "cu": 29096339,
+        "self_ns": 81572608
+      },
+      "t1": {
+        "calls": 5064,
+        "cu": 45053448,
+        "self_ns": 81794737
+      },
+      "t2": {
+        "calls": 4947,
+        "cu": 35477256,
+        "self_ns": 67502598
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5442182222323548,
+      "t2_vs_t0": 1.473450441899963,
+      "t2_vs_t1": 0.9541724224507023,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "SiVKATvf95TNna4ZbqPBNonsuyJLmawEPP7TRRwdZCc",
+      "t0": {
+        "calls": 246,
+        "cu": 32807212,
+        "self_ns": 45609157
+      },
+      "t1": {
+        "calls": 316,
+        "cu": 38863770,
+        "self_ns": 31379867
+      },
+      "t2": {
+        "calls": 320,
+        "cu": 37704253,
+        "self_ns": 31397216
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.721775599674698,
+      "t2_vs_t0": 1.6694826895322996,
+      "t2_vs_t1": 0.9696284985382078,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "CcmRKTuZCGJBWQwMHvDYApBRvSZNHqGJXkznqpDTSQUr",
+      "t0": {
+        "calls": 1648,
+        "cu": 36362008,
+        "self_ns": 144119731
+      },
+      "t1": {
+        "calls": 1659,
+        "cu": 36632700,
+        "self_ns": 63485530
+      },
+      "t2": {
+        "calls": 1468,
+        "cu": 32352783,
+        "self_ns": 43646963
+      },
+      "t2_pure_hits": {
+        "calls": 1311,
+        "cu": 30014011,
+        "self_ns": 38720358
+      },
+      "t1_vs_t0": 2.2870189576224127,
+      "t2_vs_t0": 2.93787422601862,
+      "t2_vs_t1": 1.2483525054990918,
+      "t2_hit_pct": 89.30517711171662
+    },
+    {
+      "program_id": "Gt9S41PtjR58CbG9JhJ3J6vxesqrNAswbWYbLNTMZA3c",
+      "t0": {
+        "calls": 131,
+        "cu": 22131938,
+        "self_ns": 55018358
+      },
+      "t1": {
+        "calls": 175,
+        "cu": 29607102,
+        "self_ns": 69522034
+      },
+      "t2": {
+        "calls": 216,
+        "cu": 36539358,
+        "self_ns": 82506945
+      },
+      "t2_pure_hits": {
+        "calls": 216,
+        "cu": 36539358,
+        "self_ns": 82506945
+      },
+      "t1_vs_t0": 1.0586724466523767,
+      "t2_vs_t0": 1.1009271595364252,
+      "t2_vs_t1": 1.0367560957259785,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "t0": {
+        "calls": 246589,
+        "cu": 28463552,
+        "self_ns": 1113246786
+      },
+      "t1": {
+        "calls": 236186,
+        "cu": 27187238,
+        "self_ns": 990363224
+      },
+      "t2": {
+        "calls": 252474,
+        "cu": 29031016,
+        "self_ns": 963630858
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.0736752421899913,
+      "t2_vs_t0": 1.1782946100088936,
+      "t2_vs_t1": 1.097440421188728,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+      "t0": {
+        "calls": 267,
+        "cu": 30644770,
+        "self_ns": 60169797
+      },
+      "t1": {
+        "calls": 200,
+        "cu": 22111812,
+        "self_ns": 23685155
+      },
+      "t2": {
+        "calls": 198,
+        "cu": 23857340,
+        "self_ns": 18611139
+      },
+      "t2_pure_hits": {
+        "calls": 179,
+        "cu": 22391827,
+        "self_ns": 15931751
+      },
+      "t1_vs_t0": 1.8330329939038865,
+      "t2_vs_t0": 2.344181690600706,
+      "t2_vs_t1": 1.3255311671316115,
+      "t2_hit_pct": 90.4040404040404
+    },
+    {
+      "program_id": "HsyXSoHqZBKm9whMoVVszekT5ivGLwNRrZHyFdjK3hfD",
+      "t0": {
+        "calls": 29,
+        "cu": 18413311,
+        "self_ns": 30442474
+      },
+      "t1": {
+        "calls": 53,
+        "cu": 30873187,
+        "self_ns": 29649875
+      },
+      "t2": {
+        "calls": 53,
+        "cu": 32828060,
+        "self_ns": 27965762
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.721498513559476,
+      "t2_vs_t0": 1.9407366909026564,
+      "t2_vs_t1": 1.1273531029021164,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "DiabLokxisGR8P4Qqp2QL6PmBhhVsdzPstCE4WoLxc5z",
+      "t0": {
+        "calls": 292,
+        "cu": 29571742,
+        "self_ns": 69301584
+      },
+      "t1": {
+        "calls": 310,
+        "cu": 24765093,
+        "self_ns": 26934460
+      },
+      "t2": {
+        "calls": 248,
+        "cu": 25354851,
+        "self_ns": 25983915
+      },
+      "t2_pure_hits": {
+        "calls": 248,
+        "cu": 25354851,
+        "self_ns": 25983915
+      },
+      "t1_vs_t0": 2.1547552274518194,
+      "t2_vs_t0": 2.2279002220680932,
+      "t2_vs_t1": 1.0612673066214033,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "HpNfyc2Saw7RKkQd8nEL4khUcuPhQ7WwY1B2qjx8jxFq",
+      "t0": {
+        "calls": 415,
+        "cu": 22967480,
+        "self_ns": 106056746
+      },
+      "t1": {
+        "calls": 485,
+        "cu": 26891566,
+        "self_ns": 57458457
+      },
+      "t2": {
+        "calls": 507,
+        "cu": 27956347,
+        "self_ns": 44714296
+      },
+      "t2_pure_hits": {
+        "calls": 476,
+        "cu": 26158944,
+        "self_ns": 41147105
+      },
+      "t1_vs_t0": 2.1611608205158808,
+      "t2_vs_t0": 2.880149575909473,
+      "t2_vs_t1": 1.3358936655099547,
+      "t2_hit_pct": 93.88560157790927
+    },
+    {
+      "program_id": "9H6tua7jkLhdm3w8BvgpTn5LZNU7g4ZynDmCiNN3q6Rp",
+      "t0": {
+        "calls": 2836,
+        "cu": 27309112,
+        "self_ns": 88331000
+      },
+      "t1": {
+        "calls": 2740,
+        "cu": 33675279,
+        "self_ns": 67003920
+      },
+      "t2": {
+        "calls": 2658,
+        "cu": 17174607,
+        "self_ns": 41998379
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6256107391975048,
+      "t2_vs_t0": 1.3226954153712909,
+      "t2_vs_t1": 0.8136606036597972,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "jupgfSgfuAXv4B6R2Uxu85Z1qdzgju79s6MfZekN6XS",
+      "t0": {
+        "calls": 585,
+        "cu": 26442036,
+        "self_ns": 88095171
+      },
+      "t1": {
+        "calls": 528,
+        "cu": 24398192,
+        "self_ns": 40602445
+      },
+      "t2": {
+        "calls": 544,
+        "cu": 24717869,
+        "self_ns": 32775616
+      },
+      "t2_pure_hits": {
+        "calls": 536,
+        "cu": 24411601,
+        "self_ns": 32005527
+      },
+      "t1_vs_t0": 2.0019935255432912,
+      "t2_vs_t0": 2.512565395874873,
+      "t2_vs_t1": 1.2550317290327027,
+      "t2_hit_pct": 98.52941176470588
+    },
+    {
+      "program_id": "FW6zUqn4iKRaeopwwhwsquTY6ABWLLgjxtrC3VPnaWBf",
+      "t0": {
+        "calls": 2518,
+        "cu": 23817794,
+        "self_ns": 63951753
+      },
+      "t1": {
+        "calls": 2368,
+        "cu": 28836886,
+        "self_ns": 44330603
+      },
+      "t2": {
+        "calls": 2511,
+        "cu": 21203922,
+        "self_ns": 29668040
+      },
+      "t2_pure_hits": {
+        "calls": 185,
+        "cu": 20899035,
+        "self_ns": 13649626
+      },
+      "t1_vs_t0": 1.7466087865838402,
+      "t2_vs_t0": 1.8701781650236462,
+      "t2_vs_t1": 1.1150154595373245,
+      "t2_hit_pct": 7.367582636399841
+    },
+    {
+      "program_id": "DoVEsk76QybCEHQGzkvYPWLQu9gzNoZZZt3TPiL597e",
+      "t0": {
+        "calls": 1092,
+        "cu": 23630100,
+        "self_ns": 74934331
+      },
+      "t1": {
+        "calls": 993,
+        "cu": 21351710,
+        "self_ns": 48434878
+      },
+      "t2": {
+        "calls": 973,
+        "cu": 20956976,
+        "self_ns": 42071852
+      },
+      "t2_pure_hits": {
+        "calls": 916,
+        "cu": 20134216,
+        "self_ns": 40259927
+      },
+      "t1_vs_t0": 1.3979438469883405,
+      "t2_vs_t0": 1.5796186797084495,
+      "t2_vs_t1": 1.1269768495377728,
+      "t2_hit_pct": 94.14182939362796
+    },
+    {
+      "program_id": "Cy91y8eNt72wDxutUBgSQhrG5KGRqQa28T55suZNngsQ",
+      "t0": {
+        "calls": 933,
+        "cu": 25525833,
+        "self_ns": 15972916
+      },
+      "t1": {
+        "calls": 651,
+        "cu": 16932545,
+        "self_ns": 7592444
+      },
+      "t2": {
+        "calls": 836,
+        "cu": 23202170,
+        "self_ns": 11044823
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3955484710766752,
+      "t2_vs_t0": 1.3145409761404139,
+      "t2_vs_t1": 0.9419529334772847,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "FD1amxhTsDpwzoVX41dxp2ygAESURV2zdUACzxM1Dfw9",
+      "t0": {
+        "calls": 864,
+        "cu": 23467286,
+        "self_ns": 96486702
+      },
+      "t1": {
+        "calls": 737,
+        "cu": 19664821,
+        "self_ns": 42254911
+      },
+      "t2": {
+        "calls": 756,
+        "cu": 19967779,
+        "self_ns": 34980398
+      },
+      "t2_pure_hits": {
+        "calls": 680,
+        "cu": 18477599,
+        "self_ns": 31412004
+      },
+      "t1_vs_t0": 1.9134512509653603,
+      "t2_vs_t0": 2.3469811997601666,
+      "t2_vs_t1": 1.2231494487081997,
+      "t2_hit_pct": 89.94708994708995
+    },
+    {
+      "program_id": "REALQqNEomY6cQGZJUGwywTBD2UmDT32rZcNnfxQ5N2",
+      "t0": {
+        "calls": 249,
+        "cu": 17624633,
+        "self_ns": 75072927
+      },
+      "t1": {
+        "calls": 335,
+        "cu": 23534684,
+        "self_ns": 46281948
+      },
+      "t2": {
+        "calls": 255,
+        "cu": 17709934,
+        "self_ns": 28642168
+      },
+      "t2_pure_hits": {
+        "calls": 220,
+        "cu": 15769788,
+        "self_ns": 23984804
+      },
+      "t1_vs_t0": 2.1660077578270447,
+      "t2_vs_t0": 2.6277226534550215,
+      "t2_vs_t1": 1.2130961409813377,
+      "t2_hit_pct": 86.27450980392157
+    },
+    {
+      "program_id": "Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo",
+      "t0": {
+        "calls": 168,
+        "cu": 8874921,
+        "self_ns": 13115973
+      },
+      "t1": {
+        "calls": 551,
+        "cu": 26431954,
+        "self_ns": 20514937
+      },
+      "t2": {
+        "calls": 299,
+        "cu": 17618476,
+        "self_ns": 10094587
+      },
+      "t2_pure_hits": {
+        "calls": 72,
+        "cu": 13062528,
+        "self_ns": 2153224
+      },
+      "t1_vs_t0": 1.9041234445100124,
+      "t2_vs_t0": 2.579382814350599,
+      "t2_vs_t1": 1.2978554802057165,
+      "t2_hit_pct": 24.08026755852843
+    },
+    {
+      "program_id": "T1TANpTeScyeqVzzgNViGDNrkQ6qHz9KrSBS4aNXvGT",
+      "t0": {
+        "calls": 127,
+        "cu": 23286043,
+        "self_ns": 33336450
+      },
+      "t1": {
+        "calls": 106,
+        "cu": 19302103,
+        "self_ns": 15709927
+      },
+      "t2": {
+        "calls": 78,
+        "cu": 13982381,
+        "self_ns": 10651675
+      },
+      "t2_pure_hits": {
+        "calls": 31,
+        "cu": 5403635,
+        "self_ns": 3512454
+      },
+      "t1_vs_t0": 1.7589525202139185,
+      "t2_vs_t0": 1.89655459259702,
+      "t2_vs_t1": 1.0568847418444902,
+      "t2_hit_pct": 39.743589743589745
+    },
+    {
+      "program_id": "term9YPb9mzAsABaqN71A4xdbxHmpBNZavpBiQKZzN3",
+      "t0": {
+        "calls": 447,
+        "cu": 19754519,
+        "self_ns": 59288056
+      },
+      "t1": {
+        "calls": 348,
+        "cu": 14853777,
+        "self_ns": 25925297
+      },
+      "t2": {
+        "calls": 342,
+        "cu": 16648373,
+        "self_ns": 19157363
+      },
+      "t2_pure_hits": {
+        "calls": 274,
+        "cu": 16127450,
+        "self_ns": 17001417
+      },
+      "t1_vs_t0": 1.7195464428941403,
+      "t2_vs_t0": 2.6081755534367206,
+      "t2_vs_t1": 1.5221995105370085,
+      "t2_hit_pct": 80.11695906432749
+    },
+    {
+      "program_id": "RCiWYzxK9dCSH11JmKMhzn1Tr7dnUNKJANbxJQDPGSu",
+      "t0": {
+        "calls": 106,
+        "cu": 19192873,
+        "self_ns": 20001424
+      },
+      "t1": {
+        "calls": 89,
+        "cu": 16038910,
+        "self_ns": 8278187
+      },
+      "t2": {
+        "calls": 83,
+        "cu": 14971322,
+        "self_ns": 6871974
+      },
+      "t2_pure_hits": {
+        "calls": 83,
+        "cu": 14971322,
+        "self_ns": 6871974
+      },
+      "t1_vs_t0": 2.019112625849857,
+      "t2_vs_t0": 2.255651248043101,
+      "t2_vs_t1": 1.1039646056021937,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "2ygRa2JZreUe2iQsUzySxGSM7LoLSuFkS1EzsSGK9Bd4",
+      "t0": {
+        "calls": 198,
+        "cu": 22247663,
+        "self_ns": 50049229
+      },
+      "t1": {
+        "calls": 105,
+        "cu": 15961868,
+        "self_ns": 19005811
+      },
+      "t2": {
+        "calls": 105,
+        "cu": 11748671,
+        "self_ns": 14320323
+      },
+      "t2_pure_hits": {
+        "calls": 4,
+        "cu": 854342,
+        "self_ns": 666709
+      },
+      "t1_vs_t0": 1.8893407995524063,
+      "t2_vs_t0": 1.8456481974544525,
+      "t2_vs_t1": 0.9768741552036008,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+      "t0": {
+        "calls": 241,
+        "cu": 18331461,
+        "self_ns": 41408562
+      },
+      "t1": {
+        "calls": 89,
+        "cu": 13597473,
+        "self_ns": 9294034
+      },
+      "t2": {
+        "calls": 108,
+        "cu": 7505129,
+        "self_ns": 6735550
+      },
+      "t2_pure_hits": {
+        "calls": 8,
+        "cu": 165138,
+        "self_ns": 223348
+      },
+      "t1_vs_t0": 3.3048139713683815,
+      "t2_vs_t0": 2.8727952168478006,
+      "t2_vs_t1": 0.5860853370433238,
+      "t2_hit_pct": 7.407407407407407
+    },
+    {
+      "program_id": "FqGg2Y1FNxMiGd51Q6UETixQWkF5fB92MysbYogRJb3P",
+      "t0": {
+        "calls": 83,
+        "cu": 16743978,
+        "self_ns": 7612045
+      },
+      "t1": {
+        "calls": 71,
+        "cu": 13616735,
+        "self_ns": 3246478
+      },
+      "t2": {
+        "calls": 58,
+        "cu": 11631061,
+        "self_ns": 2136877
+      },
+      "t2_pure_hits": {
+        "calls": 47,
+        "cu": 11159270,
+        "self_ns": 1738578
+      },
+      "t1_vs_t0": 1.9067915721860567,
+      "t2_vs_t0": 2.67909101103875,
+      "t2_vs_t1": 1.0116525792889042,
+      "t2_hit_pct": 81.03448275862068
+    },
+    {
+      "program_id": "DqDhXJ2EdFJ4KBacGkyNMhpYN1mjT85rnRi8JTRh3wU5",
+      "t0": {
+        "calls": 270,
+        "cu": 10314077,
+        "self_ns": 8529065
+      },
+      "t1": {
+        "calls": 491,
+        "cu": 25395983,
+        "self_ns": 10440409
+      },
+      "t2": {
+        "calls": 140,
+        "cu": 4914445,
+        "self_ns": 2619499
+      },
+      "t2_pure_hits": {
+        "calls": 140,
+        "cu": 4914445,
+        "self_ns": 2619499
+      },
+      "t1_vs_t0": 2.011493206683195,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 2.4939283503263807,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "phDEVv4w6BcfkLrLNeXr8HhhgQxnxziVGXpGPcaadMf",
+      "t0": {
+        "calls": 1523,
+        "cu": 14600461,
+        "self_ns": 169169645
+      },
+      "t1": {
+        "calls": 1462,
+        "cu": 14521372,
+        "self_ns": 132075380
+      },
+      "t2": {
+        "calls": 1276,
+        "cu": 10782098,
+        "self_ns": 127288129
+      },
+      "t2_pure_hits": {
+        "calls": 277,
+        "cu": 7131198,
+        "self_ns": 85997468
+      },
+      "t1_vs_t0": 1.2739185206072068,
+      "t2_vs_t0": 0.9783586878453359,
+      "t2_vs_t1": 0.7614964607266199,
+      "t2_hit_pct": 21.70846394984326
+    },
+    {
+      "program_id": "SV2EYYJyRz2YhfXwXnhNAevDEui5Q6yrfyo13WtupPF",
+      "t0": {
+        "calls": 165,
+        "cu": 11767185,
+        "self_ns": 29431520
+      },
+      "t1": {
+        "calls": 200,
+        "cu": 14152689,
+        "self_ns": 18442944
+      },
+      "t2": {
+        "calls": 208,
+        "cu": 14501501,
+        "self_ns": 18711473
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.9193263529848894,
+      "t2_vs_t0": 1.9384075389322177,
+      "t2_vs_t1": 1.009941605771032,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "MEViEnscUm6tsQRoGd9h6nLQaQspKj7DB2M5FwM3Xvz",
+      "t0": {
+        "calls": 320,
+        "cu": 13606674,
+        "self_ns": 89075848
+      },
+      "t1": {
+        "calls": 227,
+        "cu": 10289452,
+        "self_ns": 33511463
+      },
+      "t2": {
+        "calls": 29,
+        "cu": 2102543,
+        "self_ns": 4129538
+      },
+      "t2_pure_hits": {
+        "calls": 29,
+        "cu": 2102543,
+        "self_ns": 4129538
+      },
+      "t1_vs_t0": 2.0100499193966406,
+      "t2_vs_t0": 3.405607792966626,
+      "t2_vs_t1": 1.3863882192703594,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "6SrX78yMzcB1EhntimLEi8YT1j7a2rUexaxZkxTatfZy",
+      "t0": {
+        "calls": 240,
+        "cu": 13840733,
+        "self_ns": 24321024
+      },
+      "t1": {
+        "calls": 228,
+        "cu": 13133537,
+        "self_ns": 13548443
+      },
+      "t2": {
+        "calls": 190,
+        "cu": 10967967,
+        "self_ns": 7769557
+      },
+      "t2_pure_hits": {
+        "calls": 188,
+        "cu": 10942593,
+        "self_ns": 7652336
+      },
+      "t1_vs_t0": 1.7033938655405938,
+      "t2_vs_t0": 2.4877927272833884,
+      "t2_vs_t1": 1.4318559121697978,
+      "t2_hit_pct": 98.94736842105263
+    },
+    {
+      "program_id": "Cargo2VNTPPTi9c1vq1Jw5d3BWUNr18MjRtSupAghKEk",
+      "t0": {
+        "calls": 676,
+        "cu": 12068086,
+        "self_ns": 70864642
+      },
+      "t1": {
+        "calls": 651,
+        "cu": 11522282,
+        "self_ns": 34456963
+      },
+      "t2": {
+        "calls": 548,
+        "cu": 9791331,
+        "self_ns": 21730462
+      },
+      "t2_pure_hits": {
+        "calls": 474,
+        "cu": 8593411,
+        "self_ns": 17857278
+      },
+      "t1_vs_t0": 1.9635985584592637,
+      "t2_vs_t0": 2.631421137772106,
+      "t2_vs_t1": 1.3348311065619174,
+      "t2_hit_pct": 86.4963503649635
+    },
+    {
+      "program_id": "EZiUb6ydWpR3ciizBTJ1J36KCqLyPKVjh4yZEJbs5Uno",
+      "t0": {
+        "calls": 51,
+        "cu": 11625395,
+        "self_ns": 9012463
+      },
+      "t1": {
+        "calls": 53,
+        "cu": 11328579,
+        "self_ns": 3826834
+      },
+      "t2": {
+        "calls": 39,
+        "cu": 8443974,
+        "self_ns": 2906584
+      },
+      "t2_pure_hits": {
+        "calls": 4,
+        "cu": 989267,
+        "self_ns": 288728
+      },
+      "t1_vs_t0": 2.2949413468223074,
+      "t2_vs_t0": 2.2521628252964163,
+      "t2_vs_t1": 0.9813596449490422,
+      "t2_hit_pct": 50.0
+    },
+    {
+      "program_id": "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95",
+      "t0": {
+        "calls": 12705,
+        "cu": 9092691,
+        "self_ns": 155990817
+      },
+      "t1": {
+        "calls": 14050,
+        "cu": 9799007,
+        "self_ns": 96268130
+      },
+      "t2": {
+        "calls": 14077,
+        "cu": 9944323,
+        "self_ns": 90235132
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.7462488466144115,
+      "t2_vs_t0": 1.8906283430689663,
+      "t2_vs_t1": 1.0826797948840308,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "WwtnrYhYZKeCx9mtL6i4ggh2DhE7iCWgP5ZeCBuqfFp",
+      "t0": {
+        "calls": 86,
+        "cu": 11658332,
+        "self_ns": 4168482
+      },
+      "t1": {
+        "calls": 70,
+        "cu": 8786932,
+        "self_ns": 2596909
+      },
+      "t2": {
+        "calls": 55,
+        "cu": 7467555,
+        "self_ns": 2024215
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2098235824933603,
+      "t2_vs_t0": 1.319056210063793,
+      "t2_vs_t1": 1.0902880627812794,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "jupeiUmn818Jg1ekPURTpr4mFo29p46vygyykFJ3wZC",
+      "t0": {
+        "calls": 625,
+        "cu": 9185533,
+        "self_ns": 62846861
+      },
+      "t1": {
+        "calls": 537,
+        "cu": 8493869,
+        "self_ns": 25631721
+      },
+      "t2": {
+        "calls": 550,
+        "cu": 8203079,
+        "self_ns": 19906224
+      },
+      "t2_pure_hits": {
+        "calls": 451,
+        "cu": 7767096,
+        "self_ns": 17014970
+      },
+      "t1_vs_t0": 2.2672897290932723,
+      "t2_vs_t0": 2.7425729844748994,
+      "t2_vs_t1": 1.1505733435135204,
+      "t2_hit_pct": 82.0
+    },
+    {
+      "program_id": "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN",
+      "t0": {
+        "calls": 1020,
+        "cu": 10343197,
+        "self_ns": 68270302
+      },
+      "t1": {
+        "calls": 745,
+        "cu": 7537467,
+        "self_ns": 25895733
+      },
+      "t2": {
+        "calls": 885,
+        "cu": 8324116,
+        "self_ns": 22316032
+      },
+      "t2_pure_hits": {
+        "calls": 228,
+        "cu": 7460882,
+        "self_ns": 17267153
+      },
+      "t1_vs_t0": 1.9212073642572973,
+      "t2_vs_t0": 2.459240623495486,
+      "t2_vs_t1": 1.2815157054593262,
+      "t2_hit_pct": 25.76271186440678
+    },
+    {
+      "program_id": "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+      "t0": {
+        "calls": 420,
+        "cu": 11434874,
+        "self_ns": 56812721
+      },
+      "t1": {
+        "calls": 261,
+        "cu": 7069976,
+        "self_ns": 20067096
+      },
+      "t2": {
+        "calls": 231,
+        "cu": 6127989,
+        "self_ns": 12718044
+      },
+      "t2_pure_hits": {
+        "calls": 208,
+        "cu": 5431530,
+        "self_ns": 10726761
+      },
+      "t1_vs_t0": 1.7504415664938746,
+      "t2_vs_t0": 2.656896938643287,
+      "t2_vs_t1": 1.3479956361075174,
+      "t2_hit_pct": 90.04329004329004
+    },
+    {
+      "program_id": "gateT8f6vzsmhzFZ2GQzPa5pePcpMbR3rfHD7ABV2hJ",
+      "t0": {
+        "calls": 67,
+        "cu": 6867763,
+        "self_ns": 2592478
+      },
+      "t1": {
+        "calls": 18,
+        "cu": 2366812,
+        "self_ns": 737936
+      },
+      "t2": {
+        "calls": 100,
+        "cu": 16717230,
+        "self_ns": 4243436
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.210723144825828,
+      "t2_vs_t0": 1.4871214611341563,
+      "t2_vs_t1": 1.2282919241195231,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "pytd2yyk641x7ak7mkaasSJVXh6YYZnC7wTmtgAyxPt",
+      "t0": {
+        "calls": 472,
+        "cu": 8053999,
+        "self_ns": 39775744
+      },
+      "t1": {
+        "calls": 444,
+        "cu": 7604967,
+        "self_ns": 23399128
+      },
+      "t2": {
+        "calls": 388,
+        "cu": 6579378,
+        "self_ns": 15643345
+      },
+      "t2_pure_hits": {
+        "calls": 378,
+        "cu": 6451929,
+        "self_ns": 15347398
+      },
+      "t1_vs_t0": 1.6051085243888163,
+      "t2_vs_t0": 2.0560805755941383,
+      "t2_vs_t1": 1.2140160948269274,
+      "t2_hit_pct": 97.42268041237114
+    },
+    {
+      "program_id": "BGAzoigXN3h9d247ahX5Y5QzmS6V9RA1QuwkhToPKcyG",
+      "t0": {
+        "calls": 267,
+        "cu": 8695185,
+        "self_ns": 7534265
+      },
+      "t1": {
+        "calls": 237,
+        "cu": 7094446,
+        "self_ns": 4561042
+      },
+      "t2": {
+        "calls": 185,
+        "cu": 5741455,
+        "self_ns": 3624048
+      },
+      "t2_pure_hits": {
+        "calls": 148,
+        "cu": 4389390,
+        "self_ns": 2686933
+      },
+      "t1_vs_t0": 1.3477721588317304,
+      "t2_vs_t0": 1.3667204001990239,
+      "t2_vs_t1": 1.0334560237232886,
+      "t2_hit_pct": 80.0
+    },
+    {
+      "program_id": "24oHPnc33cr6FUEBS6uNhowT5LthURNQrG86eDz1WjKA",
+      "t0": {
+        "calls": 72,
+        "cu": 7431581,
+        "self_ns": 10420938
+      },
+      "t1": {
+        "calls": 66,
+        "cu": 7986739,
+        "self_ns": 4968568
+      },
+      "t2": {
+        "calls": 49,
+        "cu": 6049959,
+        "self_ns": 3109960
+      },
+      "t2_pure_hits": {
+        "calls": 49,
+        "cu": 6049959,
+        "self_ns": 3109960
+      },
+      "t1_vs_t0": 2.254051583907563,
+      "t2_vs_t0": 2.6518274935299075,
+      "t2_vs_t1": 1.0772649191058603,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "goonuddtQRrWqqn5nFyczVKaie28f3kDkHWkHtURSLE",
+      "t0": {
+        "calls": 144,
+        "cu": 7042954,
+        "self_ns": 14475450
+      },
+      "t1": {
+        "calls": 100,
+        "cu": 5434756,
+        "self_ns": 5724671
+      },
+      "t2": {
+        "calls": 183,
+        "cu": 8031294,
+        "self_ns": 7409217
+      },
+      "t2_pure_hits": {
+        "calls": 183,
+        "cu": 8031294,
+        "self_ns": 7409217
+      },
+      "t1_vs_t0": 1.951222250686753,
+      "t2_vs_t0": 2.135992240872913,
+      "t2_vs_t1": 1.0747989887652316,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "T1pyyaTNZsKv2WcRAB8oVnk93mLJw2XzjtVYqCsaHqt",
+      "t0": {
+        "calls": 207,
+        "cu": 7328566,
+        "self_ns": 18202720
+      },
+      "t1": {
+        "calls": 196,
+        "cu": 7080927,
+        "self_ns": 9764537
+      },
+      "t2": {
+        "calls": 161,
+        "cu": 5756740,
+        "self_ns": 6696068
+      },
+      "t2_pure_hits": {
+        "calls": 159,
+        "cu": 5685677,
+        "self_ns": 6606744
+      },
+      "t1_vs_t0": 1.8011743222902568,
+      "t2_vs_t0": 2.1397339602022245,
+      "t2_vs_t1": 1.1669608871219475,
+      "t2_hit_pct": 98.75776397515529
+    },
+    {
+      "program_id": "9sVL5re9uf6Xi98nqxy9JjERALt5PQTeQrBCMAiWWgN8",
+      "t0": {
+        "calls": 49,
+        "cu": 5691746,
+        "self_ns": 1963452
+      },
+      "t1": {
+        "calls": 62,
+        "cu": 7184021,
+        "self_ns": 2046886
+      },
+      "t2": {
+        "calls": 58,
+        "cu": 6826547,
+        "self_ns": 1855404
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2107339351261215,
+      "t2_vs_t0": 1.269221364139263,
+      "t2_vs_t1": 1.048307416944623,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "6FDAtCkb7dsh9KHsrFDciSdZSPCHPoQq4BYpsBbgd1Jj",
+      "t0": {
+        "calls": 95,
+        "cu": 8982624,
+        "self_ns": 29748380
+      },
+      "t1": {
+        "calls": 43,
+        "cu": 3428926,
+        "self_ns": 7060306
+      },
+      "t2": {
+        "calls": 89,
+        "cu": 6498651,
+        "self_ns": 13475142
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6084023087411816,
+      "t2_vs_t0": 1.5971656575636397,
+      "t2_vs_t1": 0.9930137807459773,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "Point2iBvz7j5TMVef8nEgpmz4pDr7tU7v3RjAfkQbM",
+      "t0": {
+        "calls": 606,
+        "cu": 5562245,
+        "self_ns": 26066551
+      },
+      "t1": {
+        "calls": 602,
+        "cu": 5526419,
+        "self_ns": 11682007
+      },
+      "t2": {
+        "calls": 602,
+        "cu": 5530516,
+        "self_ns": 8055099
+      },
+      "t2_pure_hits": {
+        "calls": 602,
+        "cu": 5530516,
+        "self_ns": 8055099
+      },
+      "t1_vs_t0": 2.2169699362002744,
+      "t2_vs_t0": 3.217571656606313,
+      "t2_vs_t1": 1.4247187904066352,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "MantRCCmk1RtTuLQZfJ7KVQhECoUsavXdhzQdWfd3QY",
+      "t0": {
+        "calls": 239,
+        "cu": 6733128,
+        "self_ns": 12755899
+      },
+      "t1": {
+        "calls": 186,
+        "cu": 5226640,
+        "self_ns": 7689534
+      },
+      "t2": {
+        "calls": 189,
+        "cu": 5320366,
+        "self_ns": 6320231
+      },
+      "t2_pure_hits": {
+        "calls": 189,
+        "cu": 5320366,
+        "self_ns": 6320231
+      },
+      "t1_vs_t0": 1.287706142923226,
+      "t2_vs_t0": 1.580839236262473,
+      "t2_vs_t1": 1.154987885972021,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "yoLovHV5eT4DNPMG2Bu1NLmq8nVygEAPrNT1Rx6vWFA",
+      "t0": {
+        "calls": 101,
+        "cu": 6486570,
+        "self_ns": 11049050
+      },
+      "t1": {
+        "calls": 81,
+        "cu": 5371857,
+        "self_ns": 5012444
+      },
+      "t2": {
+        "calls": 59,
+        "cu": 4250063,
+        "self_ns": 2617431
+      },
+      "t2_pure_hits": {
+        "calls": 59,
+        "cu": 4250063,
+        "self_ns": 2617431
+      },
+      "t1_vs_t0": 1.8255121980069908,
+      "t2_vs_t0": 2.739219572949361,
+      "t2_vs_t1": 1.5084835391115503,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "LiveiNLxbiyvZECvKAnhmuSzR4t9CWNY7Rj7XbThu9j",
+      "t0": {
+        "calls": 37,
+        "cu": 4543162,
+        "self_ns": 2528117
+      },
+      "t1": {
+        "calls": 11,
+        "cu": 1471549,
+        "self_ns": 490738
+      },
+      "t2": {
+        "calls": 81,
+        "cu": 11473292,
+        "self_ns": 3046587
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6686451295001836,
+      "t2_vs_t0": 2.0956242143837622,
+      "t2_vs_t1": 1.2558836970994984,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "3TK9D8aoBFYjYZtKCjciPrVrRStsnvo7KmpcJqDavpaU",
+      "t0": {
+        "calls": 833,
+        "cu": 5766053,
+        "self_ns": 26815812
+      },
+      "t1": {
+        "calls": 809,
+        "cu": 7690083,
+        "self_ns": 20176322
+      },
+      "t2": {
+        "calls": 599,
+        "cu": 2762916,
+        "self_ns": 9127439
+      },
+      "t2_pure_hits": {
+        "calls": 48,
+        "cu": 2569576,
+        "self_ns": 3634084
+      },
+      "t1_vs_t0": 1.77256165069455,
+      "t2_vs_t0": 1.3867334820821504,
+      "t2_vs_t1": 0.8286796018046205,
+      "t2_hit_pct": 8.013355592654424
+    },
+    {
+      "program_id": "LVDVYRcogqF4Ti2n5kPr852cDMgrPwGg6gShxypp34K",
+      "t0": {
+        "calls": 21,
+        "cu": 5344717,
+        "self_ns": 4409948
+      },
+      "t1": {
+        "calls": 33,
+        "cu": 6997666,
+        "self_ns": 4708387
+      },
+      "t2": {
+        "calls": 25,
+        "cu": 3871728,
+        "self_ns": 2116272
+      },
+      "t2_pure_hits": {
+        "calls": 2,
+        "cu": 480467,
+        "self_ns": 261441
+      },
+      "t1_vs_t0": 1.2262804703208818,
+      "t2_vs_t0": 1.5095312474258005,
+      "t2_vs_t1": 1.2309836811074713,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "MNFSTqtC93rEfYHB6hF82sKdZpUDFWkViLByLd1k1Ms",
+      "t0": {
+        "calls": 522,
+        "cu": 6304690,
+        "self_ns": 40754737
+      },
+      "t1": {
+        "calls": 378,
+        "cu": 4309866,
+        "self_ns": 18861988
+      },
+      "t2": {
+        "calls": 298,
+        "cu": 3305591,
+        "self_ns": 12403160
+      },
+      "t2_pure_hits": {
+        "calls": 247,
+        "cu": 2778371,
+        "self_ns": 9806382
+      },
+      "t1_vs_t0": 1.4770345727255756,
+      "t2_vs_t0": 1.650476465391903,
+      "t2_vs_t1": 1.1689538292012882,
+      "t2_hit_pct": 82.88590604026845
+    },
+    {
+      "program_id": "HiP3dRdEbzPETVLrwu7Mht6G3XQkPVF6dUgXtDFeiRvH",
+      "t0": {
+        "calls": 205,
+        "cu": 11530290,
+        "self_ns": 43135507
+      },
+      "t1": {
+        "calls": 74,
+        "cu": 3208299,
+        "self_ns": 6424159
+      },
+      "t2": {
+        "calls": 24,
+        "cu": 945866,
+        "self_ns": 2122513
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.8683284673302518,
+      "t2_vs_t0": 1.667147142073052,
+      "t2_vs_t1": 0.8923201520636903,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "Arby1HsjAqVtBprbMDDbEjv2dNh9MM9JNmYyypGTh9zc",
+      "t0": {
+        "calls": 42,
+        "cu": 5544740,
+        "self_ns": 2172015
+      },
+      "t1": {
+        "calls": 42,
+        "cu": 4975455,
+        "self_ns": 1444541
+      },
+      "t2": {
+        "calls": 37,
+        "cu": 4709998,
+        "self_ns": 1440218
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.349225571597636,
+      "t2_vs_t0": 1.2810737197999598,
+      "t2_vs_t1": 0.9494881706718792,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "VqyUHAFXPoWTmY3qrR3PHbFFsDPUESZx24RTngFe92K",
+      "t0": {
+        "calls": 33,
+        "cu": 4278318,
+        "self_ns": 1501057
+      },
+      "t1": {
+        "calls": 44,
+        "cu": 5692565,
+        "self_ns": 1663465
+      },
+      "t2": {
+        "calls": 39,
+        "cu": 5258279,
+        "self_ns": 1372958
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2006556061455256,
+      "t2_vs_t0": 1.3437253055329819,
+      "t2_vs_t1": 1.119159647991612,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "HipFvDe8YeZ4WP8MFUoo5YefNv7JzKkiiBT1wnFZq9pC",
+      "t0": {
+        "calls": 187,
+        "cu": 1279127,
+        "self_ns": 9098316
+      },
+      "t1": {
+        "calls": 1039,
+        "cu": 7041492,
+        "self_ns": 30860382
+      },
+      "t2": {
+        "calls": 608,
+        "cu": 4179909,
+        "self_ns": 14420311
+      },
+      "t2_pure_hits": {
+        "calls": 608,
+        "cu": 4179909,
+        "self_ns": 14420311
+      },
+      "t1_vs_t0": 1.622970937393958,
+      "t2_vs_t0": 2.0617668400347102,
+      "t2_vs_t1": 1.2387347708997614,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "PopStBcAMfoEXNr2mZDdinxZUgmYN2UNeEt9bti6aKY",
+      "t0": {
+        "calls": 41,
+        "cu": 4856022,
+        "self_ns": 2757397
+      },
+      "t1": {
+        "calls": 12,
+        "cu": 870187,
+        "self_ns": 416988
+      },
+      "t2": {
+        "calls": 47,
+        "cu": 8385352,
+        "self_ns": 2280931
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.184970904620607,
+      "t2_vs_t0": 2.087506341774585,
+      "t2_vs_t1": 1.7616519811876252,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
+      "t0": {
+        "calls": 306,
+        "cu": 4721483,
+        "self_ns": 28592285
+      },
+      "t1": {
+        "calls": 293,
+        "cu": 4561544,
+        "self_ns": 14360044
+      },
+      "t2": {
+        "calls": 146,
+        "cu": 2262603,
+        "self_ns": 5548139
+      },
+      "t2_pure_hits": {
+        "calls": 141,
+        "cu": 2174142,
+        "self_ns": 5270017
+      },
+      "t1_vs_t0": 1.9236521026230757,
+      "t2_vs_t0": 2.3952547622479785,
+      "t2_vs_t1": 1.250812287660572,
+      "t2_hit_pct": 96.57534246575342
+    },
+    {
+      "program_id": "3s1rAymURnacreXreMy718GfqW6kygQsLNka1xDyW8pC",
+      "t0": {
+        "calls": 18,
+        "cu": 3835765,
+        "self_ns": 7948073
+      },
+      "t1": {
+        "calls": 10,
+        "cu": 2253686,
+        "self_ns": 2404874
+      },
+      "t2": {
+        "calls": 32,
+        "cu": 7642605,
+        "self_ns": 7401775
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.941828786745491,
+      "t2_vs_t0": 2.1395152683732768,
+      "t2_vs_t1": 1.1018042800565895,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "pyt2F414BA6dPttK6RddPZUdHfapoBN24GL5wbrPCou",
+      "t0": {
+        "calls": 161,
+        "cu": 4762005,
+        "self_ns": 9199797
+      },
+      "t1": {
+        "calls": 141,
+        "cu": 4237460,
+        "self_ns": 4393852
+      },
+      "t2": {
+        "calls": 77,
+        "cu": 2266611,
+        "self_ns": 1684678
+      },
+      "t2_pure_hits": {
+        "calls": 77,
+        "cu": 2266611,
+        "self_ns": 1684678
+      },
+      "t1_vs_t0": 1.8631532771118375,
+      "t2_vs_t0": 2.3398673793546227,
+      "t2_vs_t1": 1.3663728903152104,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "4rgxcQPfHWqNAe6dreLaUhp2BaFewCUisVDKRvSDsySa",
+      "t0": {
+        "calls": 10,
+        "cu": 1817049,
+        "self_ns": 924684
+      },
+      "t1": {
+        "calls": 29,
+        "cu": 4998003,
+        "self_ns": 1673985
+      },
+      "t2": {
+        "calls": 25,
+        "cu": 5063604,
+        "self_ns": 1561563
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5193983637216868,
+      "t2_vs_t0": 1.650163315238765,
+      "t2_vs_t1": 1.0860636385027929,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "B3Jsr57ZGFqvWRrkCxT5fczwGBJ7rrXeRJK9HMEUNqPT",
+      "t0": {
+        "calls": 407,
+        "cu": 3148499,
+        "self_ns": 23567365
+      },
+      "t1": {
+        "calls": 425,
+        "cu": 3146209,
+        "self_ns": 13936103
+      },
+      "t2": {
+        "calls": 610,
+        "cu": 4813452,
+        "self_ns": 22015412
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6898715323630868,
+      "t2_vs_t0": 1.6365802140920116,
+      "t2_vs_t1": 0.96846427834869,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "CYCLEeEk1pNaL9uV8AGgeFT797hDd5U24o8f2bN5hwq3",
+      "t0": {
+        "calls": 69,
+        "cu": 3094514,
+        "self_ns": 2327896
+      },
+      "t1": {
+        "calls": 71,
+        "cu": 3301468,
+        "self_ns": 1725943
+      },
+      "t2": {
+        "calls": 91,
+        "cu": 4638715,
+        "self_ns": 2425580
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4389700854336243,
+      "t2_vs_t0": 1.4386435725690168,
+      "t2_vs_t1": 0.9997730926668228,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "Fora6ADYo1MT2agNgjr3xwX3YK87JTwj3icdvVnLvfT3",
+      "t0": {
+        "calls": 396,
+        "cu": 3671054,
+        "self_ns": 8728672
+      },
+      "t1": {
+        "calls": 363,
+        "cu": 3364594,
+        "self_ns": 4468664
+      },
+      "t2": {
+        "calls": 291,
+        "cu": 2728472,
+        "self_ns": 3254339
+      },
+      "t2_pure_hits": {
+        "calls": 108,
+        "cu": 2317591,
+        "self_ns": 1674016
+      },
+      "t1_vs_t0": 1.7902445745835018,
+      "t2_vs_t0": 2.00554431998165,
+      "t2_vs_t1": 1.0557866270342235,
+      "t2_hit_pct": 37.11340206185567
+    },
+    {
+      "program_id": "FRMiX94PWHbndvySq8xyRx185GvPeggUeKaLmZgVdd4",
+      "t0": {
+        "calls": 43,
+        "cu": 3501274,
+        "self_ns": 12226767
+      },
+      "t1": {
+        "calls": 70,
+        "cu": 2761590,
+        "self_ns": 4962763
+      },
+      "t2": {
+        "calls": 48,
+        "cu": 4529645,
+        "self_ns": 8241716
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.9432165610803669,
+      "t2_vs_t0": 1.9192522515027106,
+      "t2_vs_t1": 0.9876677103017623,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "idemJL67fKhpev5vKcxHrosuVyTat6wVC9sFfoPVg3Y",
+      "t0": {
+        "calls": 313,
+        "cu": 3567408,
+        "self_ns": 27914832
+      },
+      "t1": {
+        "calls": 315,
+        "cu": 3607634,
+        "self_ns": 13619979
+      },
+      "t2": {
+        "calls": 201,
+        "cu": 2291858,
+        "self_ns": 6062653
+      },
+      "t2_pure_hits": {
+        "calls": 201,
+        "cu": 2291858,
+        "self_ns": 6062653
+      },
+      "t1_vs_t0": 2.0726609726034027,
+      "t2_vs_t0": 2.8737330843775224,
+      "t2_vs_t1": 1.2827803973622796,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "vELoC1audYbSYVRXn1vPaV8Axoa9oU6BYmNGZZBDZ1P",
+      "t0": {
+        "calls": 203,
+        "cu": 4007541,
+        "self_ns": 16666039
+      },
+      "t1": {
+        "calls": 166,
+        "cu": 3290228,
+        "self_ns": 7813369
+      },
+      "t2": {
+        "calls": 78,
+        "cu": 1422785,
+        "self_ns": 3072992
+      },
+      "t2_pure_hits": {
+        "calls": 15,
+        "cu": 588492,
+        "self_ns": 834918
+      },
+      "t1_vs_t0": 1.7512255238719767,
+      "t2_vs_t0": 1.7722688410386596,
+      "t2_vs_t1": 1.0227401742249163,
+      "t2_hit_pct": 19.23076923076923
+    },
+    {
+      "program_id": "J51H4gevuj9sLwp2qvRQMs4fBvZHWebEVeNhdUdPNR1K",
+      "t0": {
+        "calls": 65,
+        "cu": 2947663,
+        "self_ns": 11162037
+      },
+      "t1": {
+        "calls": 66,
+        "cu": 2907355,
+        "self_ns": 5966542
+      },
+      "t2": {
+        "calls": 23,
+        "cu": 1026167,
+        "self_ns": 1764982
+      },
+      "t2_pure_hits": {
+        "calls": 14,
+        "cu": 626715,
+        "self_ns": 727853
+      },
+      "t1_vs_t0": 1.8451895645243024,
+      "t2_vs_t0": 2.0840967156234016,
+      "t2_vs_t1": 1.0497272229810364,
+      "t2_hit_pct": 60.869565217391305
+    },
+    {
+      "program_id": "4Qv3mbzcq1bKmrhGG4voS3EemfPd7f838FLUU7wBHSyi",
+      "t0": {
+        "calls": 192,
+        "cu": 4765991,
+        "self_ns": 30174966
+      },
+      "t1": {
+        "calls": 64,
+        "cu": 3642202,
+        "self_ns": 6619370
+      },
+      "t2": {
+        "calls": 41,
+        "cu": 672328,
+        "self_ns": 3165070
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 3.4837015575755306,
+      "t2_vs_t0": 1.3449045115021008,
+      "t2_vs_t1": 0.38605617883010684,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "King7ki4SKMBPb3iupnQwTyjsq294jaXsgLmJo8cb7T",
+      "t0": {
+        "calls": 73,
+        "cu": 3658900,
+        "self_ns": 4623601
+      },
+      "t1": {
+        "calls": 50,
+        "cu": 3001279,
+        "self_ns": 2266117
+      },
+      "t2": {
+        "calls": 72,
+        "cu": 2204834,
+        "self_ns": 3110377
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6736084099954458,
+      "t2_vs_t0": 0.8957620816291809,
+      "t2_vs_t1": 0.5352279997395678,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "E4D7pxGf8u7FdMGACFVam5Kv4u9PwxrAsBmdxuzFyegv",
+      "t0": {
+        "calls": 29,
+        "cu": 3015980,
+        "self_ns": 956359
+      },
+      "t1": {
+        "calls": 19,
+        "cu": 2012803,
+        "self_ns": 543078
+      },
+      "t2": {
+        "calls": 39,
+        "cu": 3791888,
+        "self_ns": 965984
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.1752534996459136,
+      "t2_vs_t0": 1.2447383210285192,
+      "t2_vs_t1": 1.05912326268634,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "GMgnVFR8Jb39LoXsEVzb3DvBy3ywCmdmJquHUy1Lrkqb",
+      "t0": {
+        "calls": 50,
+        "cu": 3313877,
+        "self_ns": 5269187
+      },
+      "t1": {
+        "calls": 50,
+        "cu": 3281907,
+        "self_ns": 3132238
+      },
+      "t2": {
+        "calls": 33,
+        "cu": 2215224,
+        "self_ns": 1999133
+      },
+      "t2_pure_hits": {
+        "calls": 1,
+        "cu": 60529,
+        "self_ns": 64589
+      },
+      "t1_vs_t0": 1.6660143697666543,
+      "t2_vs_t0": 1.7619078341679573,
+      "t2_vs_t1": 1.0575586058208692,
+      "t2_hit_pct": 25.0
+    },
+    {
+      "program_id": "Gze1bbQ44mDQj8CzsLappXwJ5cRYpAqWtwpNp9D2Bi1P",
+      "t0": {
+        "calls": 356,
+        "cu": 3053368,
+        "self_ns": 25424732
+      },
+      "t1": {
+        "calls": 272,
+        "cu": 1751806,
+        "self_ns": 8314891
+      },
+      "t2": {
+        "calls": 110,
+        "cu": 2835902,
+        "self_ns": 6045033
+      },
+      "t2_pure_hits": {
+        "calls": 34,
+        "cu": 218960,
+        "self_ns": 770538
+      },
+      "t1_vs_t0": 1.754311389872691,
+      "t2_vs_t0": 2.8586275367835623,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 30.90909090909091
+    },
+    {
+      "program_id": "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT",
+      "t0": {
+        "calls": 71,
+        "cu": 3337823,
+        "self_ns": 5526094
+      },
+      "t1": {
+        "calls": 59,
+        "cu": 2784469,
+        "self_ns": 1919111
+      },
+      "t2": {
+        "calls": 23,
+        "cu": 1079031,
+        "self_ns": 856012
+      },
+      "t2_pure_hits": {
+        "calls": 23,
+        "cu": 1079031,
+        "self_ns": 856012
+      },
+      "t1_vs_t0": 2.4021341508180636,
+      "t2_vs_t0": 2.098855625842136,
+      "t2_vs_t1": 0.8225651911186648,
+      "t2_hit_pct": 100.0
+    },
+    {
+      "program_id": "7dYj31q9GELxhwTR1hk1hiPNP5VKYR6pw71g271X3X3o",
+      "t0": {
+        "calls": 41,
+        "cu": 3968919,
+        "self_ns": 4312912
+      },
+      "t1": {
+        "calls": 30,
+        "cu": 2219047,
+        "self_ns": 1438121
+      },
+      "t2": {
+        "calls": 31,
+        "cu": 2531327,
+        "self_ns": 1733852
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.676754320374767,
+      "t2_vs_t0": 1.5864799543671853,
+      "t2_vs_t1": 0.9461612444288173,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "DSkiugWe78XQcfRgaCDnZkTMyRnaSd9LQQhY7XnhPijf",
+      "t0": {
+        "calls": 22,
+        "cu": 2458763,
+        "self_ns": 1224419
+      },
+      "t1": {
+        "calls": 19,
+        "cu": 2468601,
+        "self_ns": 751024
+      },
+      "t2": {
+        "calls": 30,
+        "cu": 3433563,
+        "self_ns": 1131046
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6368560046683955,
+      "t2_vs_t0": 1.5117436157587978,
+      "t2_vs_t1": 0.9235654275313339,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "Fmar6weB4KH1seo56QvPpUtQneGGR3LEBRFAHQ3KFZTy",
+      "t0": {
+        "calls": 263,
+        "cu": 3020352,
+        "self_ns": 16604881
+      },
+      "t1": {
+        "calls": 216,
+        "cu": 2477712,
+        "self_ns": 7820960
+      },
+      "t2": {
+        "calls": 107,
+        "cu": 1258706,
+        "self_ns": 3250758
+      },
+      "t2_pure_hits": {
+        "calls": 45,
+        "cu": 1239488,
+        "self_ns": 2871595
+      },
+      "t1_vs_t0": 1.7416824161758626,
+      "t2_vs_t0": 1.9353785582977021,
+      "t2_vs_t1": 1.1544530254759415,
+      "t2_hit_pct": 42.05607476635514
+    }
+  ],
+  "matched_discs": [
+    {
+      "program_id": "zod11Jzp72T6qBbGVJfR38y1pGY3dBK8nSuouD4mMkZ",
+      "disc_hex": "047e74353005d41f",
+      "t2_hits": 113327,
+      "t0": {
+        "calls": 80565,
+        "cu": 11299889518,
+        "self_ns": 17787122369
+      },
+      "t1": {
+        "calls": 64416,
+        "cu": 9034725398,
+        "self_ns": 7312931758
+      },
+      "t2": {
+        "calls": 119869,
+        "cu": 16812487306,
+        "self_ns": 11172032691
+      },
+      "t1_vs_t0": 1.9447103785542446,
+      "t2_vs_t0": 2.3688156692954307,
+      "t2_vs_t1": 1.2180814662265949
+    },
+    {
+      "program_id": "zod11Jzp72T6qBbGVJfR38y1pGY3dBK8nSuouD4mMkZ",
+      "disc_hex": "57b15b50da77f51f",
+      "t2_hits": 119870,
+      "t0": {
+        "calls": 80565,
+        "cu": 1194794425,
+        "self_ns": 3004035683
+      },
+      "t1": {
+        "calls": 64416,
+        "cu": 952720028,
+        "self_ns": 1202894081
+      },
+      "t2": {
+        "calls": 119870,
+        "cu": 1775743510,
+        "self_ns": 1733615603
+      },
+      "t1_vs_t0": 1.991360125658431,
+      "t2_vs_t0": 2.5753681984433534,
+      "t2_vs_t1": 1.2932709484638414
+    },
+    {
+      "program_id": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+      "disc_hex": "01",
+      "t2_hits": 77315,
+      "t0": {
+        "calls": 54720,
+        "cu": 721139390,
+        "self_ns": 2730147946
+      },
+      "t1": {
+        "calls": 43282,
+        "cu": 565989913,
+        "self_ns": 1176463977
+      },
+      "t2": {
+        "calls": 77315,
+        "cu": 1017216362,
+        "self_ns": 1610302332
+      },
+      "t1_vs_t0": 1.8213651451106614,
+      "t2_vs_t0": 2.391513733198403,
+      "t2_vs_t1": 1.3130336547936416
+    },
+    {
+      "program_id": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+      "disc_hex": "33e685a4017f83ad",
+      "t2_hits": 10089,
+      "t0": {
+        "calls": 9183,
+        "cu": 689029098,
+        "self_ns": 2219179578
+      },
+      "t1": {
+        "calls": 7202,
+        "cu": 535360782,
+        "self_ns": 870579323
+      },
+      "t2": {
+        "calls": 10089,
+        "cu": 755236731,
+        "self_ns": 940896752
+      },
+      "t1_vs_t0": 1.9805831958747866,
+      "t2_vs_t0": 2.5852111408313463,
+      "t2_vs_t1": 1.305277731435819
+    },
+    {
+      "program_id": "zod11Jzp72T6qBbGVJfR38y1pGY3dBK8nSuouD4mMkZ",
+      "disc_hex": "badd5d223261c2f1",
+      "t2_hits": 62351,
+      "t0": {
+        "calls": 80562,
+        "cu": 440996388,
+        "self_ns": 1187504946
+      },
+      "t1": {
+        "calls": 64418,
+        "cu": 352624132,
+        "self_ns": 474667862
+      },
+      "t2": {
+        "calls": 119862,
+        "cu": 656124588,
+        "self_ns": 841128423
+      },
+      "t1_vs_t0": 2.000426488821309,
+      "t2_vs_t0": 2.100508286450126,
+      "t2_vs_t1": 1.0500302301474655
+    },
+    {
+      "program_id": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+      "disc_hex": "c62e1552b4d9e870",
+      "t2_hits": 3665,
+      "t0": {
+        "calls": 4647,
+        "cu": 408425309,
+        "self_ns": 1139877904
+      },
+      "t1": {
+        "calls": 3621,
+        "cu": 320948627,
+        "self_ns": 454358366
+      },
+      "t2": {
+        "calls": 5153,
+        "cu": 451896647,
+        "self_ns": 559332727
+      },
+      "t1_vs_t0": 1.9714359959364263,
+      "t2_vs_t0": 2.254834010470632,
+      "t2_vs_t1": 1.1437520746898977
+    },
+    {
+      "program_id": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+      "disc_hex": "c2ab1c46684d5b2f",
+      "t2_hits": 6370,
+      "t0": {
+        "calls": 8055,
+        "cu": 347193660,
+        "self_ns": 1194919659
+      },
+      "t1": {
+        "calls": 7373,
+        "cu": 306732108,
+        "self_ns": 477312678
+      },
+      "t2": {
+        "calls": 10673,
+        "cu": 445627311,
+        "self_ns": 597523375
+      },
+      "t1_vs_t0": 2.211684577850908,
+      "t2_vs_t0": 2.5667514744595117,
+      "t2_vs_t1": 1.1605413810651164
+    },
+    {
+      "program_id": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+      "disc_hex": "66063d1201daebea",
+      "t2_hits": 3680,
+      "t0": {
+        "calls": 3798,
+        "cu": 322550735,
+        "self_ns": 967956060
+      },
+      "t1": {
+        "calls": 3083,
+        "cu": 261648232,
+        "self_ns": 395632084
+      },
+      "t2": {
+        "calls": 4349,
+        "cu": 369323516,
+        "self_ns": 476481074
+      },
+      "t1_vs_t0": 1.9846499065459693,
+      "t2_vs_t0": 2.326049291791848,
+      "t2_vs_t1": 1.1720199538063822
+    },
+    {
+      "program_id": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+      "disc_hex": "5df6823ce7e940b2",
+      "t2_hits": 2720,
+      "t0": {
+        "calls": 4157,
+        "cu": 181407521,
+        "self_ns": 667110353
+      },
+      "t1": {
+        "calls": 2030,
+        "cu": 99936707,
+        "self_ns": 187231379
+      },
+      "t2": {
+        "calls": 4449,
+        "cu": 200473240,
+        "self_ns": 300013807
+      },
+      "t1_vs_t0": 1.9628575871121121,
+      "t2_vs_t0": 2.457296485308886,
+      "t2_vs_t1": 1.2518974893763055
+    },
+    {
+      "program_id": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+      "disc_hex": "66063d1201daebea",
+      "t2_hits": 2331,
+      "t0": {
+        "calls": 2387,
+        "cu": 142728176,
+        "self_ns": 516040823
+      },
+      "t1": {
+        "calls": 1850,
+        "cu": 110847952,
+        "self_ns": 203357812
+      },
+      "t2": {
+        "calls": 2331,
+        "cu": 141569574,
+        "self_ns": 198756509
+      },
+      "t1_vs_t0": 1.9707936602522065,
+      "t2_vs_t0": 2.575270829559398,
+      "t2_vs_t1": 1.3067176343716445
+    },
+    {
+      "program_id": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+      "disc_hex": "e1f7501ed5b38488",
+      "t2_hits": 2862,
+      "t0": {
+        "calls": 2820,
+        "cu": 132489220,
+        "self_ns": 561192630
+      },
+      "t1": {
+        "calls": 2258,
+        "cu": 106640794,
+        "self_ns": 227913581
+      },
+      "t2": {
+        "calls": 3265,
+        "cu": 150944916,
+        "self_ns": 236789125
+      },
+      "t1_vs_t0": 1.981912974445113,
+      "t2_vs_t0": 2.700151629150498,
+      "t2_vs_t1": 1.362396666234285
+    },
+    {
+      "program_id": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+      "disc_hex": "33e685a4017f83ad",
+      "t2_hits": 1631,
+      "t0": {
+        "calls": 2105,
+        "cu": 113211232,
+        "self_ns": 433476702
+      },
+      "t1": {
+        "calls": 1693,
+        "cu": 90763092,
+        "self_ns": 172297560
+      },
+      "t2": {
+        "calls": 2113,
+        "cu": 113947020,
+        "self_ns": 178560817
+      },
+      "t1_vs_t0": 2.017002326638017,
+      "t2_vs_t0": 2.443391458464289,
+      "t2_vs_t1": 1.2113974417357203
+    },
+    {
+      "program_id": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+      "disc_hex": "00",
+      "t2_hits": 5826,
+      "t0": {
+        "calls": 3802,
+        "cu": 70915069,
+        "self_ns": 230775799
+      },
+      "t1": {
+        "calls": 3235,
+        "cu": 59784157,
+        "self_ns": 110195894
+      },
+      "t2": {
+        "calls": 6699,
+        "cu": 126114677,
+        "self_ns": 194522766
+      },
+      "t1_vs_t0": 1.7655191420740228,
+      "t2_vs_t0": 2.1098274043869276,
+      "t2_vs_t1": 1.1950181417508918
+    },
+    {
+      "program_id": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+      "disc_hex": "1c92de7726c469d5",
+      "t2_hits": 1267,
+      "t0": {
+        "calls": 1645,
+        "cu": 76088673,
+        "self_ns": 328642092
+      },
+      "t1": {
+        "calls": 1348,
+        "cu": 63342427,
+        "self_ns": 137061447
+      },
+      "t2": {
+        "calls": 1653,
+        "cu": 80094047,
+        "self_ns": 141262196
+      },
+      "t1_vs_t0": 1.9961012360341568,
+      "t2_vs_t0": 2.4489361462563983,
+      "t2_vs_t1": 1.226859691306004
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "150700",
+      "t2_hits": 10219,
+      "t0": {
+        "calls": 13142,
+        "cu": 19802078,
+        "self_ns": 192411111
+      },
+      "t1": {
+        "calls": 10705,
+        "cu": 16185835,
+        "self_ns": 96058480
+      },
+      "t2": {
+        "calls": 18529,
+        "cu": 27967944,
+        "self_ns": 140022368
+      },
+      "t1_vs_t0": 1.637264250028988,
+      "t2_vs_t0": 1.9408076876310691,
+      "t2_vs_t1": 1.1853967296951038
+    },
+    {
+      "program_id": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+      "disc_hex": "",
+      "t2_hits": 869,
+      "t0": {
+        "calls": 842,
+        "cu": 15453086,
+        "self_ns": 46462240
+      },
+      "t1": {
+        "calls": 838,
+        "cu": 15958476,
+        "self_ns": 32452935
+      },
+      "t2": {
+        "calls": 1133,
+        "cu": 20915709,
+        "self_ns": 34752952
+      },
+      "t1_vs_t0": 1.4785035006890357,
+      "t2_vs_t0": 1.8095301041218144,
+      "t2_vs_t1": 1.2238930129543206
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "12ed23e2c8dd4a74",
+      "t2_hits": 2166,
+      "t0": {
+        "calls": 2804,
+        "cu": 8712028,
+        "self_ns": 41856753
+      },
+      "t1": {
+        "calls": 1907,
+        "cu": 5939674,
+        "self_ns": 12845281
+      },
+      "t2": {
+        "calls": 3558,
+        "cu": 11072581,
+        "self_ns": 23446855
+      },
+      "t1_vs_t0": 2.22159696197762,
+      "t2_vs_t0": 2.268874849936695,
+      "t2_vs_t1": 1.0212810373655665
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "0c01000000000000",
+      "t2_hits": 554,
+      "t0": {
+        "calls": 419,
+        "cu": 1606771,
+        "self_ns": 9189489
+      },
+      "t1": {
+        "calls": 391,
+        "cu": 1468378,
+        "self_ns": 3914094
+      },
+      "t2": {
+        "calls": 554,
+        "cu": 2491263,
+        "self_ns": 4896375
+      },
+      "t1_vs_t0": 2.145576457557384,
+      "t2_vs_t0": 2.909928269548694,
+      "t2_vs_t1": 1.3562454319905617
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "0c00000000000000",
+      "t2_hits": 652,
+      "t0": {
+        "calls": 626,
+        "cu": 1873104,
+        "self_ns": 9517454
+      },
+      "t1": {
+        "calls": 296,
+        "cu": 888184,
+        "self_ns": 2586944
+      },
+      "t2": {
+        "calls": 652,
+        "cu": 1956488,
+        "self_ns": 3428722
+      },
+      "t1_vs_t0": 1.7445154215870617,
+      "t2_vs_t0": 2.899371126365923,
+      "t2_vs_t1": 1.6619922589897422
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "1201a5b313d88c05",
+      "t2_hits": 272,
+      "t0": {
+        "calls": 301,
+        "cu": 935207,
+        "self_ns": 4070363
+      },
+      "t1": {
+        "calls": 292,
+        "cu": 907244,
+        "self_ns": 1797102
+      },
+      "t2": {
+        "calls": 404,
+        "cu": 1255228,
+        "self_ns": 2520325
+      },
+      "t1_vs_t0": 2.19723632493867,
+      "t2_vs_t0": 2.167661499385412,
+      "t2_vs_t1": 0.9865399887952045
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "0ce372a1f0150200",
+      "t2_hits": 200,
+      "t0": {
+        "calls": 150,
+        "cu": 446550,
+        "self_ns": 3774689
+      },
+      "t1": {
+        "calls": 118,
+        "cu": 351286,
+        "self_ns": 1547686
+      },
+      "t2": {
+        "calls": 200,
+        "cu": 595400,
+        "self_ns": 1560304
+      },
+      "t1_vs_t0": 1.9186204522967407,
+      "t2_vs_t0": 3.2256013358080646,
+      "t2_vs_t1": 1.6812086684194179
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "0c26000000000000",
+      "t2_hits": 37,
+      "t0": {
+        "calls": 27,
+        "cu": 81626,
+        "self_ns": 621241
+      },
+      "t1": {
+        "calls": 26,
+        "cu": 78541,
+        "self_ns": 237039
+      },
+      "t2": {
+        "calls": 37,
+        "cu": 116659,
+        "self_ns": 246767
+      },
+      "t1_vs_t0": 2.5217859191469247,
+      "t2_vs_t0": 3.5980132909377263,
+      "t2_vs_t1": 1.426771901460561
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "0c0c375b83ec0100",
+      "t2_hits": 28,
+      "t0": {
+        "calls": 27,
+        "cu": 80379,
+        "self_ns": 619298
+      },
+      "t1": {
+        "calls": 19,
+        "cu": 56563,
+        "self_ns": 206847
+      },
+      "t2": {
+        "calls": 28,
+        "cu": 83356,
+        "self_ns": 243275
+      },
+      "t1_vs_t0": 2.106882363758219,
+      "t2_vs_t0": 2.639954631437521,
+      "t2_vs_t1": 1.2530147277555723
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "0c0010a5d4e80000",
+      "t2_hits": 25,
+      "t0": {
+        "calls": 23,
+        "cu": 68471,
+        "self_ns": 579677
+      },
+      "t1": {
+        "calls": 24,
+        "cu": 71448,
+        "self_ns": 384102
+      },
+      "t2": {
+        "calls": 25,
+        "cu": 74425,
+        "self_ns": 249122
+      },
+      "t1_vs_t0": 1.5747909352882488,
+      "t2_vs_t0": 2.5292173940967633,
+      "t2_vs_t1": 1.6060655020431758
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "0c200fdd11000000",
+      "t2_hits": 17,
+      "t0": {
+        "calls": 10,
+        "cu": 38320,
+        "self_ns": 331858
+      },
+      "t1": {
+        "calls": 8,
+        "cu": 30656,
+        "self_ns": 78729
+      },
+      "t2": {
+        "calls": 17,
+        "cu": 65144,
+        "self_ns": 153190
+      },
+      "t1_vs_t0": 3.3721551143797077,
+      "t2_vs_t0": 3.682737776617272,
+      "t2_vs_t1": 1.092102128076245
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "0cb728f7e3b80100",
+      "t2_hits": 14,
+      "t0": {
+        "calls": 19,
+        "cu": 56563,
+        "self_ns": 488124
+      },
+      "t1": {
+        "calls": 11,
+        "cu": 32747,
+        "self_ns": 177866
+      },
+      "t2": {
+        "calls": 14,
+        "cu": 41678,
+        "self_ns": 114169
+      },
+      "t1_vs_t0": 1.5888258872587113,
+      "t2_vs_t0": 3.15033254026464,
+      "t2_vs_t1": 1.9828053945546433
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "0c4c000000000000",
+      "t2_hits": 12,
+      "t0": {
+        "calls": 10,
+        "cu": 29770,
+        "self_ns": 89763
+      },
+      "t1": {
+        "calls": 12,
+        "cu": 36863,
+        "self_ns": 55157
+      },
+      "t2": {
+        "calls": 12,
+        "cu": 35724,
+        "self_ns": 42659
+      },
+      "t1_vs_t0": 2.0151554975244603,
+      "t2_vs_t0": 2.525038092782297,
+      "t2_vs_t1": 1.253023945737293
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "disc_hex": "0c89c697f0270300",
+      "t2_hits": 14,
+      "t0": {
+        "calls": 10,
+        "cu": 29770,
+        "self_ns": 236996
+      },
+      "t1": {
+        "calls": 9,
+        "cu": 26793,
+        "self_ns": 108479
+      },
+      "t2": {
+        "calls": 14,
+        "cu": 41678,
+        "self_ns": 87901
+      },
+      "t1_vs_t0": 1.96624600153025,
+      "t2_vs_t0": 3.7746373761390655,
+      "t2_vs_t1": 1.919717763291784
+    }
+  ]
+}

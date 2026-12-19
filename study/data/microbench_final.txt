@@ -1,0 +1,28 @@
+
+================================================================
+WORKLOAD: falcon512 (iters=1000, warmup=15)
+================================================================
+  parrot_t0     |   28352.1 ns ( 166.8 ns/1kCU) |  1.00x vs parrot-opt | cu=169936
+  condor_t1     |   26684.8 ns ( 157.0 ns/1kCU) |  1.06x vs parrot-opt | cu=169936
+  peregrine_t2  |   11417.3 ns (  67.2 ns/1kCU) |  2.48x vs parrot-opt | cu=169936
+
+================================================================
+WORKLOAD: token2022_single_region (iters=50000, warmup=50)
+================================================================
+  parrot_t0     |     839.1 ns ( 568.9 ns/1kCU) |  1.00x vs parrot-opt | cu=1475
+  condor_t1     |     522.6 ns ( 354.3 ns/1kCU) |  1.61x vs parrot-opt | cu=1475
+  peregrine_t2  |     248.7 ns ( 168.6 ns/1kCU) |  3.37x vs parrot-opt | cu=1475
+
+================================================================
+WORKLOAD: token2022_direct_30accts_warm (iters=50000, warmup=50)
+================================================================
+  parrot_t0     |     881.8 ns ( 597.8 ns/1kCU) |  1.00x vs parrot-opt | cu=1475
+  condor_t1     |     586.4 ns ( 397.5 ns/1kCU) |  1.50x vs parrot-opt | cu=1475
+  peregrine_t2  |     255.9 ns ( 173.5 ns/1kCU) |  3.45x vs parrot-opt | cu=1475
+
+================================================================
+WORKLOAD: token2022_direct_30accts_cold_map (iters=20000, warmup=50)
+================================================================
+  parrot_t0     |     943.6 ns ( 639.7 ns/1kCU) |  1.00x vs parrot-opt | cu=1475
+  condor_t1     |     618.8 ns ( 419.6 ns/1kCU) |  1.52x vs parrot-opt | cu=1475
+  peregrine_t2  |     374.3 ns ( 253.7 ns/1kCU) |  2.52x vs parrot-opt | cu=1475

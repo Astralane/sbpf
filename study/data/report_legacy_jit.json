@@ -1,0 +1,2801 @@
+{
+  "elapsed_secs": 150.007034103,
+  "unix_ts": 1797695375,
+  "total_events": 5435392,
+  "programs_seen": 1157,
+  "dropped_batches": 0,
+  "pgo_samples": 0,
+  "ab_mode": "Window",
+  "ab_window_secs": 10,
+  "compile_threads": 8,
+  "max_t1": 0,
+  "t1_ready": 260,
+  "t1_compiling": 8,
+  "t1_queued": 22,
+  "t1_failed": 0,
+  "t1_avg_ms": 4250.419230769231,
+  "t2_ready": 0,
+  "t2_compiling": 0,
+  "t2_queued": 0,
+  "t2_failed": 0,
+  "t2_avg_ms": 0.0,
+  "actual_t0_parrot": {
+    "calls": 0,
+    "cu": 0,
+    "self_ns": 0
+  },
+  "actual_t0_legacy": {
+    "calls": 3018597,
+    "cu": 61167266583,
+    "self_ns": 111394870922
+  },
+  "actual_t1_condor": {
+    "calls": 2416795,
+    "cu": 44784746086,
+    "self_ns": 50726235579
+  },
+  "actual_t2_peregrine": {
+    "calls": 0,
+    "cu": 0,
+    "self_ns": 0
+  },
+  "whole": [
+    {
+      "calls": 2593900,
+      "cu": 50283856510,
+      "self_ns": 89003080745
+    },
+    {
+      "calls": 2841492,
+      "cu": 55668156159,
+      "self_ns": 73118025756
+    },
+    {
+      "calls": 0,
+      "cu": 0,
+      "self_ns": 0
+    }
+  ],
+  "promoted_t1": [
+    {
+      "calls": 1960550,
+      "cu": 37953063620,
+      "self_ns": 63383173571
+    },
+    {
+      "calls": 2416795,
+      "cu": 44784746086,
+      "self_ns": 50726235579
+    },
+    {
+      "calls": 0,
+      "cu": 0,
+      "self_ns": 0
+    }
+  ],
+  "promoted_t2": [
+    {
+      "calls": 0,
+      "cu": 0,
+      "self_ns": 0
+    },
+    {
+      "calls": 0,
+      "cu": 0,
+      "self_ns": 0
+    },
+    {
+      "calls": 0,
+      "cu": 0,
+      "self_ns": 0
+    }
+  ],
+  "promoted_t2_hits": {
+    "calls": 0,
+    "cu": 0,
+    "self_ns": 0
+  },
+  "programs": [
+    {
+      "program_id": "zod11Jzp72T6qBbGVJfR38y1pGY3dBK8nSuouD4mMkZ",
+      "t0": {
+        "calls": 387891,
+        "cu": 22187395506,
+        "self_ns": 27290149995
+      },
+      "t1": {
+        "calls": 440520,
+        "cu": 25195102748,
+        "self_ns": 19283730745
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6070325469812337,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+      "t0": {
+        "calls": 123111,
+        "cu": 4798756348,
+        "self_ns": 9627504341
+      },
+      "t1": {
+        "calls": 164634,
+        "cu": 6342173349,
+        "self_ns": 8346079070
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.524546365460225,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+      "t0": {
+        "calls": 144197,
+        "cu": 1899364853,
+        "self_ns": 4368216535
+      },
+      "t1": {
+        "calls": 160680,
+        "cu": 2109041035,
+        "self_ns": 3692954295
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3134297774776411,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+      "t0": {
+        "calls": 33737,
+        "cu": 1085820498,
+        "self_ns": 2691447648
+      },
+      "t1": {
+        "calls": 41815,
+        "cu": 1346205234,
+        "self_ns": 2170137929
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5376299795849897,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "MAyhSmzXzV1pTf7LsNkrNwkWKTo4ougAJ1PPg47MD4e",
+      "t0": {
+        "calls": 12548,
+        "cu": 777163920,
+        "self_ns": 930450865
+      },
+      "t1": {
+        "calls": 16187,
+        "cu": 1018303965,
+        "self_ns": 845702779
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4415857838765582,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+      "t0": {
+        "calls": 17255,
+        "cu": 789437738,
+        "self_ns": 643904984
+      },
+      "t1": {
+        "calls": 20917,
+        "cu": 973033431,
+        "self_ns": 550253334
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4423444322539574,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih",
+      "t0": {
+        "calls": 31535,
+        "cu": 677061840,
+        "self_ns": 1704523883
+      },
+      "t1": {
+        "calls": 36977,
+        "cu": 804466363,
+        "self_ns": 1533921841
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3203206387990698,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "t0": {
+        "calls": 259624,
+        "cu": 655761888,
+        "self_ns": 2418316827
+      },
+      "t1": {
+        "calls": 297293,
+        "cu": 753587179,
+        "self_ns": 1975220111
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.406970616423906,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+      "t0": {
+        "calls": 17540,
+        "cu": 572470981,
+        "self_ns": 1843698414
+      },
+      "t1": {
+        "calls": 18841,
+        "cu": 617772667,
+        "self_ns": 1293162341
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.538551527575693,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "6Vo3245eszAb5wuqEMw8mGdbfRUdKbHhDHP5LcaGuTAB",
+      "t0": {
+        "calls": 2465,
+        "cu": 366583010,
+        "self_ns": 293495934
+      },
+      "t1": {
+        "calls": 2962,
+        "cu": 435689533,
+        "self_ns": 236818100
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.472963517456335,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "BiSoNHVpsVZW2F7rx2eQ59yQwKxzU5NvBcmKshCSUypi",
+      "t0": {
+        "calls": 12381,
+        "cu": 284964533,
+        "self_ns": 481883103
+      },
+      "t1": {
+        "calls": 17214,
+        "cu": 448780395,
+        "self_ns": 460942288
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6464108175284442,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "DiabLokxisGR8P4Qqp2QL6PmBhhVsdzPstCE4WoLxc5z",
+      "t0": {
+        "calls": 2417,
+        "cu": 419687165,
+        "self_ns": 499994447
+      },
+      "t1": {
+        "calls": 1690,
+        "cu": 310210251,
+        "self_ns": 202081669
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.8288105499067682,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ",
+      "t0": {
+        "calls": 53314,
+        "cu": 294863329,
+        "self_ns": 890326207
+      },
+      "t1": {
+        "calls": 62987,
+        "cu": 347420938,
+        "self_ns": 674941872
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5542397414024614,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+      "t0": {
+        "calls": 10258,
+        "cu": 203488421,
+        "self_ns": 664245382
+      },
+      "t1": {
+        "calls": 15288,
+        "cu": 299488188,
+        "self_ns": 675367756
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4475321485316133,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+      "t0": {
+        "calls": 9898,
+        "cu": 197805343,
+        "self_ns": 597369469
+      },
+      "t1": {
+        "calls": 12186,
+        "cu": 254375265,
+        "self_ns": 504245451
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5234839882580906,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "FLASHX8DrLbgeR8FcfNV1F5krxYcYMUdBkrP1EPBtxB9",
+      "t0": {
+        "calls": 7012,
+        "cu": 202573746,
+        "self_ns": 162970327
+      },
+      "t1": {
+        "calls": 6922,
+        "cu": 182128271,
+        "self_ns": 131567994
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.1136596622570438,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "8Tww5R7ZqEH1YNULRsPfhodvpePaeWSj7LiQnSiQ413y",
+      "t0": {
+        "calls": 5429,
+        "cu": 149958471,
+        "self_ns": 318381326
+      },
+      "t1": {
+        "calls": 8138,
+        "cu": 227224101,
+        "self_ns": 299309550
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.611797223697493,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
+      "t0": {
+        "calls": 15592,
+        "cu": 142129168,
+        "self_ns": 545836750
+      },
+      "t1": {
+        "calls": 22702,
+        "cu": 212405261,
+        "self_ns": 534559393
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5259800748935592,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "2ygRa2JZreUe2iQsUzySxGSM7LoLSuFkS1EzsSGK9Bd4",
+      "t0": {
+        "calls": 2313,
+        "cu": 143124191,
+        "self_ns": 352976598
+      },
+      "t1": {
+        "calls": 2567,
+        "cu": 169434512,
+        "self_ns": 235472468
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.7745760202997924,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+      "t0": {
+        "calls": 3724,
+        "cu": 137460179,
+        "self_ns": 463908919
+      },
+      "t1": {
+        "calls": 4725,
+        "cu": 153670788,
+        "self_ns": 338404190
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.532538535893914,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "HiP3dRdEbzPETVLrwu7Mht6G3XQkPVF6dUgXtDFeiRvH",
+      "t0": {
+        "calls": 3878,
+        "cu": 143314670,
+        "self_ns": 509485756
+      },
+      "t1": {
+        "calls": 3385,
+        "cu": 146238615,
+        "self_ns": 311235751
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6703750187247686,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+      "t0": {
+        "calls": 5580,
+        "cu": 128270266,
+        "self_ns": 221198404
+      },
+      "t1": {
+        "calls": 6731,
+        "cu": 145616721,
+        "self_ns": 154975330
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6203344711594523,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "t0": {
+        "calls": 694626,
+        "cu": 83021166,
+        "self_ns": 2652404454
+      },
+      "t1": {
+        "calls": 920305,
+        "cu": 109645871,
+        "self_ns": 3469047731
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.0097943267113247,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "SCoRcH8c2dpjvcJD6FiPbCSQyQgu3PcUAWj2Xxx3mqn",
+      "t0": {
+        "calls": 1154,
+        "cu": 60575015,
+        "self_ns": 57346775
+      },
+      "t1": {
+        "calls": 2164,
+        "cu": 114625879,
+        "self_ns": 78379284
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3845124213299558,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "SAGE2HAwep459SNq61LHvjxPk4pLPEJLoMETef7f7EE",
+      "t0": {
+        "calls": 1378,
+        "cu": 80574121,
+        "self_ns": 181558948
+      },
+      "t1": {
+        "calls": 1458,
+        "cu": 82583339,
+        "self_ns": 134527053
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3832634159206563,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "GdvhFdVAJxVXecXRyVRqEz1DyHA8YAC8ZW7s7UviMzL4",
+      "t0": {
+        "calls": 605,
+        "cu": 16663612,
+        "self_ns": 9682659
+      },
+      "t1": {
+        "calls": 5497,
+        "cu": 143614997,
+        "self_ns": 70582849
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.1822956774253415,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "ojh19ojaKduoJZuaJADhcVGp4xt1TcdAvZmpVsCorch",
+      "t0": {
+        "calls": 10431,
+        "cu": 50904542,
+        "self_ns": 144839547
+      },
+      "t1": {
+        "calls": 15053,
+        "cu": 94794463,
+        "self_ns": 173864648
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.551323275543086,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "7qKxyfTGiFG98w81ciqDoqessqyryTbBbAwfgy7C67uh",
+      "t0": {
+        "calls": 700,
+        "cu": 19932079,
+        "self_ns": 10735231
+      },
+      "t1": {
+        "calls": 4295,
+        "cu": 114352469,
+        "self_ns": 55924533
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.1012907054962617,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "Cy91y8eNt72wDxutUBgSQhrG5KGRqQa28T55suZNngsQ",
+      "t0": {
+        "calls": 1484,
+        "cu": 38465527,
+        "self_ns": 24955421
+      },
+      "t1": {
+        "calls": 3316,
+        "cu": 86250785,
+        "self_ns": 45790091
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2220381491520036,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+      "t0": {
+        "calls": 1416,
+        "cu": 58270582,
+        "self_ns": 129225062
+      },
+      "t1": {
+        "calls": 1439,
+        "cu": 62445316,
+        "self_ns": 90948482
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5226560286046291,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "DoVEsk76QybCEHQGzkvYPWLQu9gzNoZZZt3TPiL597e",
+      "t0": {
+        "calls": 2426,
+        "cu": 52681806,
+        "self_ns": 136588313
+      },
+      "t1": {
+        "calls": 2828,
+        "cu": 61582069,
+        "self_ns": 131339623
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2156579568819157,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "FD1amxhTsDpwzoVX41dxp2ygAESURV2zdUACzxM1Dfw9",
+      "t0": {
+        "calls": 1975,
+        "cu": 51900679,
+        "self_ns": 134816332
+      },
+      "t1": {
+        "calls": 2127,
+        "cu": 55707248,
+        "self_ns": 106056048
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3644126329867545,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "Gt9S41PtjR58CbG9JhJ3J6vxesqrNAswbWYbLNTMZA3c",
+      "t0": {
+        "calls": 257,
+        "cu": 43397267,
+        "self_ns": 112332768
+      },
+      "t1": {
+        "calls": 363,
+        "cu": 61351835,
+        "self_ns": 148511309
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.0693308864405306,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "RCiWYzxK9dCSH11JmKMhzn1Tr7dnUNKJANbxJQDPGSu",
+      "t0": {
+        "calls": 254,
+        "cu": 45616912,
+        "self_ns": 31960810
+      },
+      "t1": {
+        "calls": 289,
+        "cu": 52097667,
+        "self_ns": 23929391
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.52538167268887,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "Ku9WHfyZYTHuPK3WTSTXBaCrLb18sR9dqowAHwpTkkn",
+      "t0": {
+        "calls": 2033,
+        "cu": 43909372,
+        "self_ns": 124574362
+      },
+      "t1": {
+        "calls": 2130,
+        "cu": 51775074,
+        "self_ns": 86166422
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.7047241537256772,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+      "t0": {
+        "calls": 318,
+        "cu": 38421659,
+        "self_ns": 43855804
+      },
+      "t1": {
+        "calls": 466,
+        "cu": 55341908,
+        "self_ns": 48935294
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2908711364616277,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "BGAzoigXN3h9d247ahX5Y5QzmS6V9RA1QuwkhToPKcyG",
+      "t0": {
+        "calls": 451,
+        "cu": 13648503,
+        "self_ns": 11245849
+      },
+      "t1": {
+        "calls": 2484,
+        "cu": 69888770,
+        "self_ns": 47747465
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2060472048844357,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "goonuddtQRrWqqn5nFyczVKaie28f3kDkHWkHtURSLE",
+      "t0": {
+        "calls": 657,
+        "cu": 34289113,
+        "self_ns": 63828403
+      },
+      "t1": {
+        "calls": 849,
+        "cu": 44249766,
+        "self_ns": 41484639
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.985552573576299,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "jupgfSgfuAXv4B6R2Uxu85Z1qdzgju79s6MfZekN6XS",
+      "t0": {
+        "calls": 619,
+        "cu": 28173235,
+        "self_ns": 67101938
+      },
+      "t1": {
+        "calls": 936,
+        "cu": 42824435,
+        "self_ns": 66595569
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5315975165474272,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "BoobsBSMpFRBA91sNwKLYShRRQPH5GjoCH4NhLUt4yRo",
+      "t0": {
+        "calls": 633,
+        "cu": 26931902,
+        "self_ns": 17264056
+      },
+      "t1": {
+        "calls": 949,
+        "cu": 39080575,
+        "self_ns": 20114109
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2454777007779294,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "LiveiNLxbiyvZECvKAnhmuSzR4t9CWNY7Rj7XbThu9j",
+      "t0": {
+        "calls": 301,
+        "cu": 33586853,
+        "self_ns": 13828355
+      },
+      "t1": {
+        "calls": 273,
+        "cu": 30842831,
+        "self_ns": 9225980
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3763945112080038,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "4Qv3mbzcq1bKmrhGG4voS3EemfPd7f838FLUU7wBHSyi",
+      "t0": {
+        "calls": 323,
+        "cu": 37121428,
+        "self_ns": 68445912
+      },
+      "t1": {
+        "calls": 208,
+        "cu": 24217781,
+        "self_ns": 25359605
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.7608189480404304,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "DqDhXJ2EdFJ4KBacGkyNMhpYN1mjT85rnRi8JTRh3wU5",
+      "t0": {
+        "calls": 978,
+        "cu": 52258056,
+        "self_ns": 30872470
+      },
+      "t1": {
+        "calls": 241,
+        "cu": 9020530,
+        "self_ns": 6174378
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 0.8630917567581681,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "9H6tua7jkLhdm3w8BvgpTn5LZNU7g4ZynDmCiNN3q6Rp",
+      "t0": {
+        "calls": 2789,
+        "cu": 29990697,
+        "self_ns": 85798574
+      },
+      "t1": {
+        "calls": 3175,
+        "cu": 30143224,
+        "self_ns": 55771313
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5462237599401099,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "term9YPb9mzAsABaqN71A4xdbxHmpBNZavpBiQKZzN3",
+      "t0": {
+        "calls": 458,
+        "cu": 24991907,
+        "self_ns": 44229083
+      },
+      "t1": {
+        "calls": 703,
+        "cu": 32659944,
+        "self_ns": 42706472
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.353412799062393,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "HpNfyc2Saw7RKkQd8nEL4khUcuPhQ7WwY1B2qjx8jxFq",
+      "t0": {
+        "calls": 396,
+        "cu": 22707390,
+        "self_ns": 69993176
+      },
+      "t1": {
+        "calls": 547,
+        "cu": 30129540,
+        "self_ns": 59999781
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5478587172092073,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "FMshA9tPqoxGAjkit6HhbRY7iPbgPDh87kaC8ErFk1eZ",
+      "t0": {
+        "calls": 207,
+        "cu": 24422301,
+        "self_ns": 8152477
+      },
+      "t1": {
+        "calls": 240,
+        "cu": 28407437,
+        "self_ns": 7779848
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2188883971613687,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "6SrX78yMzcB1EhntimLEi8YT1j7a2rUexaxZkxTatfZy",
+      "t0": {
+        "calls": 388,
+        "cu": 21531814,
+        "self_ns": 30778752
+      },
+      "t1": {
+        "calls": 564,
+        "cu": 31296405,
+        "self_ns": 25938366
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.7247344019736095,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "Cargo2VNTPPTi9c1vq1Jw5d3BWUNr18MjRtSupAghKEk",
+      "t0": {
+        "calls": 1361,
+        "cu": 23802197,
+        "self_ns": 89061269
+      },
+      "t1": {
+        "calls": 1477,
+        "cu": 26319929,
+        "self_ns": 73524827
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3394377530838895,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "gateT8f6vzsmhzFZ2GQzPa5pePcpMbR3rfHD7ABV2hJ",
+      "t0": {
+        "calls": 219,
+        "cu": 21767946,
+        "self_ns": 6755603
+      },
+      "t1": {
+        "calls": 295,
+        "cu": 27380705,
+        "self_ns": 7355144
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.1553142093869013,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+      "t0": {
+        "calls": 2158,
+        "cu": 30023058,
+        "self_ns": 36292791
+      },
+      "t1": {
+        "calls": 1222,
+        "cu": 18198960,
+        "self_ns": 16842594
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3061800103511012,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "GnZr2LD3N1F7mr5mNdgN7doBMxFNAF9dKtpoNHGCkrx2",
+      "t0": {
+        "calls": 221,
+        "cu": 20591967,
+        "self_ns": 11038556
+      },
+      "t1": {
+        "calls": 260,
+        "cu": 24590475,
+        "self_ns": 10038638
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.313126469956949,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "FW6zUqn4iKRaeopwwhwsquTY6ABWLLgjxtrC3VPnaWBf",
+      "t0": {
+        "calls": 1086,
+        "cu": 8047590,
+        "self_ns": 21995370
+      },
+      "t1": {
+        "calls": 1207,
+        "cu": 34725522,
+        "self_ns": 34924618
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 2.717581315584791,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "E4D7pxGf8u7FdMGACFVam5Kv4u9PwxrAsBmdxuzFyegv",
+      "t0": {
+        "calls": 164,
+        "cu": 17495548,
+        "self_ns": 5464782
+      },
+      "t1": {
+        "calls": 212,
+        "cu": 21510100,
+        "self_ns": 5674545
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.1840135615235543,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "24oHPnc33cr6FUEBS6uNhowT5LthURNQrG86eDz1WjKA",
+      "t0": {
+        "calls": 163,
+        "cu": 17595760,
+        "self_ns": 21006323
+      },
+      "t1": {
+        "calls": 204,
+        "cu": 19766453,
+        "self_ns": 13296632
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.7747169784775836,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "4i9Z2N9zbMScC63eUGCmw5JrbZDv2dhJ3dstNtAcNjAv",
+      "t0": {
+        "calls": 2605,
+        "cu": 24433450,
+        "self_ns": 168686612
+      },
+      "t1": {
+        "calls": 1177,
+        "cu": 11178504,
+        "self_ns": 55166578
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3989540929868605,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "MantRCCmk1RtTuLQZfJ7KVQhECoUsavXdhzQdWfd3QY",
+      "t0": {
+        "calls": 506,
+        "cu": 14234080,
+        "self_ns": 22618573
+      },
+      "t1": {
+        "calls": 726,
+        "cu": 20416908,
+        "self_ns": 26325359
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2323993738508305,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "PopStBcAMfoEXNr2mZDdinxZUgmYN2UNeEt9bti6aKY",
+      "t0": {
+        "calls": 166,
+        "cu": 18972598,
+        "self_ns": 8144324
+      },
+      "t1": {
+        "calls": 146,
+        "cu": 14789514,
+        "self_ns": 4384336
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4480325056297645,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "WwtnrYhYZKeCx9mtL6i4ggh2DhE7iCWgP5ZeCBuqfFp",
+      "t0": {
+        "calls": 97,
+        "cu": 13988396,
+        "self_ns": 4322198
+      },
+      "t1": {
+        "calls": 120,
+        "cu": 18645048,
+        "self_ns": 4785140
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.203942087742379,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "MEViEnscUm6tsQRoGd9h6nLQaQspKj7DB2M5FwM3Xvz",
+      "t0": {
+        "calls": 471,
+        "cu": 14662342,
+        "self_ns": 74973043
+      },
+      "t1": {
+        "calls": 429,
+        "cu": 16497085,
+        "self_ns": 50835922
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6593511493752313,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "T1pyyaTNZsKv2WcRAB8oVnk93mLJw2XzjtVYqCsaHqt",
+      "t0": {
+        "calls": 424,
+        "cu": 15319116,
+        "self_ns": 26021275
+      },
+      "t1": {
+        "calls": 426,
+        "cu": 15391993,
+        "self_ns": 16485888
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5859057722884846,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "idemJL67fKhpev5vKcxHrosuVyTat6wVC9sFfoPVg3Y",
+      "t0": {
+        "calls": 1177,
+        "cu": 13610122,
+        "self_ns": 59391582
+      },
+      "t1": {
+        "calls": 1396,
+        "cu": 16577390,
+        "self_ns": 50412954
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4349503817138043,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "pytd2yyk641x7ak7mkaasSJVXh6YYZnC7wTmtgAyxPt",
+      "t0": {
+        "calls": 764,
+        "cu": 15183111,
+        "self_ns": 64252370
+      },
+      "t1": {
+        "calls": 755,
+        "cu": 14961309,
+        "self_ns": 48032236
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3181510282307656,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "DSkiugWe78XQcfRgaCDnZkTMyRnaSd9LQQhY7XnhPijf",
+      "t0": {
+        "calls": 97,
+        "cu": 12795077,
+        "self_ns": 4080478
+      },
+      "t1": {
+        "calls": 135,
+        "cu": 17341146,
+        "self_ns": 4818887
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.14762285619757,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "NinafKYvKDCH26v6uEpfDjyuDjjpbdfhiPjrJV6FTFs",
+      "t0": {
+        "calls": 118,
+        "cu": 12440724,
+        "self_ns": 5347344
+      },
+      "t1": {
+        "calls": 151,
+        "cu": 15813070,
+        "self_ns": 5629569
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2073509140367351,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "Arby1HsjAqVtBprbMDDbEjv2dNh9MM9JNmYyypGTh9zc",
+      "t0": {
+        "calls": 92,
+        "cu": 11035285,
+        "self_ns": 4043065
+      },
+      "t1": {
+        "calls": 130,
+        "cu": 15726564,
+        "self_ns": 4690144
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2284990908117976,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "1oan39me3aVcD9sSU46myuhtG9VRbxBACHbf8rRRMeJ",
+      "t0": {
+        "calls": 92,
+        "cu": 11736839,
+        "self_ns": 4985145
+      },
+      "t1": {
+        "calls": 107,
+        "cu": 12985748,
+        "self_ns": 4129685
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3356008667408605,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "4rgxcQPfHWqNAe6dreLaUhp2BaFewCUisVDKRvSDsySa",
+      "t0": {
+        "calls": 46,
+        "cu": 7946435,
+        "self_ns": 3462205
+      },
+      "t1": {
+        "calls": 96,
+        "cu": 16241942,
+        "self_ns": 5324750
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3289822392374029,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "pyt2F414BA6dPttK6RddPZUdHfapoBN24GL5wbrPCou",
+      "t0": {
+        "calls": 399,
+        "cu": 12040154,
+        "self_ns": 16624151
+      },
+      "t1": {
+        "calls": 406,
+        "cu": 12074900,
+        "self_ns": 11668116
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4288618400678903,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "5qRjwEhJz61UUKuFCkzCvYgHKRQPzeiAp9Uo3Hy4CEyB",
+      "t0": {
+        "calls": 85,
+        "cu": 11392587,
+        "self_ns": 3658715
+      },
+      "t1": {
+        "calls": 83,
+        "cu": 11151892,
+        "self_ns": 2991733
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.1971041878365665,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "8KDGPdXXr6QQbXFyXh4kchwmQGLJoroUJccymFhubqcW",
+      "t0": {
+        "calls": 106,
+        "cu": 11975945,
+        "self_ns": 4063271
+      },
+      "t1": {
+        "calls": 114,
+        "cu": 10548558,
+        "self_ns": 3261234
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.0974307614162508,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "SV2EYYJyRz2YhfXwXnhNAevDEui5Q6yrfyo13WtupPF",
+      "t0": {
+        "calls": 111,
+        "cu": 8821394,
+        "self_ns": 16790105
+      },
+      "t1": {
+        "calls": 161,
+        "cu": 13405975,
+        "self_ns": 14283972
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.786346104114148,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "DRVSpZ2YUYYKgZP8XtLhAGtT1zYSCKzeHfb4DgRnrgqD",
+      "t0": {
+        "calls": 213,
+        "cu": 11042742,
+        "self_ns": 47991778
+      },
+      "t1": {
+        "calls": 240,
+        "cu": 10753785,
+        "self_ns": 39437943
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.1850509120487653,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "facSraSsFdcL3H21t9mQUTdYWj3oi151ZKyuRc75Nzt",
+      "t0": {
+        "calls": 113,
+        "cu": 10605189,
+        "self_ns": 4328768
+      },
+      "t1": {
+        "calls": 110,
+        "cu": 11115861,
+        "self_ns": 3065372
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4801503053685394,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "94FcRs9R2Av7a326tE62CUJBj2wjgcYEX9dVgLW5nZes",
+      "t0": {
+        "calls": 58,
+        "cu": 7528205,
+        "self_ns": 2084846
+      },
+      "t1": {
+        "calls": 88,
+        "cu": 12237472,
+        "self_ns": 2915006
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.1626120020832886,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "cXMsBKGQKBi3bRqwmnQ5mq699AnKQRPmSSTvGRwZjV5",
+      "t0": {
+        "calls": 62,
+        "cu": 9409828,
+        "self_ns": 3064166
+      },
+      "t1": {
+        "calls": 66,
+        "cu": 9903151,
+        "self_ns": 2666213
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2095091652317635,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "VqyUHAFXPoWTmY3qrR3PHbFFsDPUESZx24RTngFe92K",
+      "t0": {
+        "calls": 68,
+        "cu": 9296425,
+        "self_ns": 2825530
+      },
+      "t1": {
+        "calls": 69,
+        "cu": 9739498,
+        "self_ns": 2604190
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.136705231319608,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "Point2iBvz7j5TMVef8nEgpmz4pDr7tU7v3RjAfkQbM",
+      "t0": {
+        "calls": 946,
+        "cu": 8690706,
+        "self_ns": 22885895
+      },
+      "t1": {
+        "calls": 864,
+        "cu": 7936600,
+        "self_ns": 15933386
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3117143146647146,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "GiCZCMiQRVkJ2rx6VAGGU5Zvycu5fNz3goUPXsTyubnn",
+      "t0": {
+        "calls": 6579,
+        "cu": 7288350,
+        "self_ns": 63270047
+      },
+      "t1": {
+        "calls": 7829,
+        "cu": 8603571,
+        "self_ns": 58612586
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2742563340178552,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "DGorC5Qec95tSBse4iLjdwi99tNHgCqsNPv5zJJdNZ5v",
+      "t0": {
+        "calls": 74,
+        "cu": 9390414,
+        "self_ns": 6157825
+      },
+      "t1": {
+        "calls": 42,
+        "cu": 6133491,
+        "self_ns": 2573117
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5631145334859522,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
+      "t0": {
+        "calls": 500,
+        "cu": 7721542,
+        "self_ns": 31222569
+      },
+      "t1": {
+        "calls": 465,
+        "cu": 7177954,
+        "self_ns": 22436177
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2936488574854048,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "2eiRjNjiJ1hxv95sbEkrcJ3SiVRqutaNvhUz92KfGjvt",
+      "t0": {
+        "calls": 95,
+        "cu": 5845533,
+        "self_ns": 1911339
+      },
+      "t1": {
+        "calls": 128,
+        "cu": 8986952,
+        "self_ns": 2265878
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2968492769056639,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "DEALERKFspSo5RoXNnKAhRPhTcvJeqeEgAgZsNSjCx5E",
+      "t0": {
+        "calls": 75,
+        "cu": 6133422,
+        "self_ns": 10115076
+      },
+      "t1": {
+        "calls": 102,
+        "cu": 8322825,
+        "self_ns": 6132362
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 2.23825355416409,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "UjeLeUQ2vXCKq8qp6rVFgTnZcKscKsWmPTiJo9Rje3F",
+      "t0": {
+        "calls": 106,
+        "cu": 8043114,
+        "self_ns": 2935273
+      },
+      "t1": {
+        "calls": 94,
+        "cu": 6133372,
+        "self_ns": 2030652
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.1022702307901469,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "LVDVYRcogqF4Ti2n5kPr852cDMgrPwGg6gShxypp34K",
+      "t0": {
+        "calls": 22,
+        "cu": 5488115,
+        "self_ns": 3322262
+      },
+      "t1": {
+        "calls": 31,
+        "cu": 8013896,
+        "self_ns": 3336638
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4539359872176612,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "CcmRKTuZCGJBWQwMHvDYApBRvSZNHqGJXkznqpDTSQUr",
+      "t0": {
+        "calls": 296,
+        "cu": 6587805,
+        "self_ns": 16446448
+      },
+      "t1": {
+        "calls": 310,
+        "cu": 6482498,
+        "self_ns": 12700259
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2742692246916605,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+      "t0": {
+        "calls": 191,
+        "cu": 5392665,
+        "self_ns": 19009112
+      },
+      "t1": {
+        "calls": 268,
+        "cu": 7474679,
+        "self_ns": 19308831
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3645672773818993,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "7JwTi9ambvCTYwZbNQEZA8hzpG3ymPWRZpAxgKPJ94ZG",
+      "t0": {
+        "calls": 1506,
+        "cu": 4441573,
+        "self_ns": 16240828
+      },
+      "t1": {
+        "calls": 2648,
+        "cu": 8187896,
+        "self_ns": 23666090
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.265077607372163,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "8J2njBaReTfkohiLkinXGvJ2Hn55e9gp9mC4nCnd32d2",
+      "t0": {
+        "calls": 1275,
+        "cu": 4770350,
+        "self_ns": 11882422
+      },
+      "t1": {
+        "calls": 5984,
+        "cu": 7841425,
+        "self_ns": 37611329
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 0.5193152082950347,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "Tri3NG4HkZ6DddYPKoX2ehgkqFtDuej9Aspw5BmvSo4",
+      "t0": {
+        "calls": 7497,
+        "cu": 5563374,
+        "self_ns": 64108763
+      },
+      "t1": {
+        "calls": 9124,
+        "cu": 6872840,
+        "self_ns": 63987297
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2377177222916544,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "HADRoNbLovyqhCsocfYQYB7QdfCAAinN9HTePvBCVDQ8",
+      "t0": {
+        "calls": 833,
+        "cu": 4604416,
+        "self_ns": 13216425
+      },
+      "t1": {
+        "calls": 867,
+        "cu": 7636963,
+        "self_ns": 13580416
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.6141617591971005,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT",
+      "t0": {
+        "calls": 120,
+        "cu": 5644051,
+        "self_ns": 6376338
+      },
+      "t1": {
+        "calls": 137,
+        "cu": 6438833,
+        "self_ns": 5140586
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4150602547425715,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "CYCLEeEk1pNaL9uV8AGgeFT797hDd5U24o8f2bN5hwq3",
+      "t0": {
+        "calls": 147,
+        "cu": 5896056,
+        "self_ns": 4168123
+      },
+      "t1": {
+        "calls": 168,
+        "cu": 5936493,
+        "self_ns": 3538493
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.1860159943553008,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "CzmkdhGAAwRxE2qShhHCsaMJwtYtPDGF1cGvqYAwuxsi",
+      "t0": {
+        "calls": 210,
+        "cu": 3586454,
+        "self_ns": 6512425
+      },
+      "t1": {
+        "calls": 460,
+        "cu": 7868342,
+        "self_ns": 9066196
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.5759251794501177,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "9mnwcoqeBRLdRx9khMXF7FyWxVu8JnXD7yjTcUJKVKH5",
+      "t0": {
+        "calls": 1942,
+        "cu": 6023356,
+        "self_ns": 16637857
+      },
+      "t1": {
+        "calls": 1626,
+        "cu": 5043748,
+        "self_ns": 11167115
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.2475881654634415,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "BevFQ2LKT3riywRANkmWWKE5dksoTkpCtn7B1uzp56A3",
+      "t0": {
+        "calls": 3658,
+        "cu": 5362064,
+        "self_ns": 51562224
+      },
+      "t1": {
+        "calls": 3650,
+        "cu": 5434345,
+        "self_ns": 35257177
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.482174435221738,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "9KGuApSJZmxHaFzk7pYM6W3feZvowVT1q6thnEGsTfzv",
+      "t0": {
+        "calls": 1722,
+        "cu": 6215130,
+        "self_ns": 42716184
+      },
+      "t1": {
+        "calls": 1202,
+        "cu": 4340667,
+        "self_ns": 21993573
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3564472581998765,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "9YhW3m4Hfc2be2hafQEZzQ1bVYCcNKEk6MAcLpEDUKWS",
+      "t0": {
+        "calls": 20,
+        "cu": 3358693,
+        "self_ns": 1454737
+      },
+      "t1": {
+        "calls": 42,
+        "cu": 6897300,
+        "self_ns": 2104440
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.4195697748595182,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "H2RvRSekashpVywSnfvHqZ62D2X5Nw19XHsNCbHTCywx",
+      "t0": {
+        "calls": 3209,
+        "cu": 5711467,
+        "self_ns": 34316281
+      },
+      "t1": {
+        "calls": 2758,
+        "cu": 4433829,
+        "self_ns": 20243400
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.315976174477384,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    },
+    {
+      "program_id": "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95",
+      "t0": {
+        "calls": 6438,
+        "cu": 5125302,
+        "self_ns": 68211101
+      },
+      "t1": {
+        "calls": 5959,
+        "cu": 4760912,
+        "self_ns": 45790172
+      },
+      "t2": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t2_pure_hits": {
+        "calls": 0,
+        "cu": 0,
+        "self_ns": 0
+      },
+      "t1_vs_t0": 1.3837367593682972,
+      "t2_vs_t0": 0.0,
+      "t2_vs_t1": 0.0,
+      "t2_hit_pct": 0.0
+    }
+  ],
+  "matched_discs": []
+}
