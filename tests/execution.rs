@@ -3321,14 +3321,7 @@ fn test_syscall_sees_vm_state() {
                 ("parrot interpreter", ExecutionMode::ParrotInterpreted),
             ] {
                 let mut context_object = TestContextObject::new(BUDGET);
-                create_vm!(
-                    vm,
-                    &executable,
-                    &mut context_object,
-                    stack,
-                    heap,
-                    vec![]
-                );
+                create_vm!(vm, &executable, &mut context_object, stack, heap, vec![]);
                 let mut mode = mode;
                 let mut call_frames = vec![CallFrame::default(); Config::default().max_call_depth];
                 let (instruction_count, result) =
@@ -5262,7 +5255,7 @@ fn test_max_call_depth_zero() {
         ("parrot interpreter", ExecutionMode::ParrotInterpreted),
     ] {
         match name {
-            "jit" => executable.jit_compile().unwrap(),
+            "jit" => executable.legacy_jit_compile().unwrap(),
             "parrot jit" => executable.parrot_compile().unwrap(),
             "parrot interpreter" => {}
             _ => unreachable!(),
@@ -6078,7 +6071,7 @@ fn run_in_every_mode(executable: &Executable<TestContextObject>, budget: u64) ->
             "interpreter" => ExecutionMode::Interpreted,
             "jit" if !verified => continue,
             "jit" => {
-                executable.jit_compile().unwrap();
+                executable.legacy_jit_compile().unwrap();
                 ExecutionMode::Jit
             }
             "parrot jit" => {

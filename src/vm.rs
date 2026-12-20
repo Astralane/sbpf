@@ -111,12 +111,17 @@ pub enum ExecutionMode {
     /// Execute the program with the parrot interpreter.
     ///
     /// Falls back to `Interpreted` if parrot does not support the architecture.
+    #[cfg(feature = "parrot-interpreter")]
     ParrotInterpreted,
 }
 
 /// VM configuration settings
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
+    /// Agave 4.5 legacy stack layout, handled by the interpreter.
+    pub enable_stack_frame_gaps: bool,
+    /// Retained for 0.27 callers.
+    pub optimize_rodata: bool,
     /// Maximum call depth
     pub max_call_depth: usize,
     /// Size of a stack frame in bytes, must match the size specified in the LLVM BPF backend
@@ -154,6 +159,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             max_call_depth: 64,
+            enable_stack_frame_gaps: false,
+            optimize_rodata: false,
             stack_frame_size: defaults::get_stack_frame_size(),
             instruction_meter_checkpoint_distance: 1000,
             enable_symbol_and_section_labels: false,
@@ -205,7 +212,14 @@ pub trait ContextObject {
     /// The JIT caches the returned mapping for the duration of the program execution, so the
     /// active mapping must not change during it (e.g. in built-in functions or the access violation
     /// handler.) This is checked with a `debug_assert!`.
-    fn active_mapping(&mut self) -> &mut MemoryMapping;
+    fn active_mapping_ptr(&mut self) -> ptr::NonNull<MemoryMapping>;
+
+    /// Reborrow the mapping for the lifetime of the exclusive context borrow.
+    fn active_mapping(&mut self) -> &mut MemoryMapping {
+        // SAFETY: as in 0.27 the active mapping belongs to this context and
+        // remains valid for the duration of the instruction.
+        unsafe { self.active_mapping_ptr().as_mut() }
+    }
     /// Called when an access to `region` of the active [`MemoryMapping`] is not allowed, before
     /// an access violation is raised.
     ///
@@ -224,7 +238,13 @@ pub trait ContextObject {
         vm_addr: u64,
         len: u64,
     ) {
-        let _ = (region, region_max_len, access_type, vm_addr, len);
+        self.active_mapping().invoke_account_write_handler(
+            region,
+            region_max_len,
+            access_type,
+            vm_addr,
+            len,
+        );
     }
 }
 
@@ -506,6 +526,12 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                 }
 
                 ExecutionMode::Jit => {
+                    if executable.get_config().enable_stack_frame_gaps
+                        && executable.get_sbpf_version().stack_frame_gaps()
+                    {
+                        *mode = ExecutionMode::Interpreted;
+                        continue 'execute;
+                    }
                     #[cfg(all(not(target_os = "windows"), target_arch = "x86_64"))]
                     {
                         crate::aviary::ensure_init();
@@ -516,11 +542,11 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                                 aviary_t1_ready = true;
                                 aviary_t2_ready = executable.condor.peregrine.has_specs();
                                 if ab_max_tier >= 2 && crate::aviary::peregrine::is_enabled() {
-                                    let cached_fd = match executable
-                                        .condor
-                                        .peregrine
-                                        .try_dispatch(executable, condor_prog, self)
-                                    {
+                                    let cached_fd = match executable.condor.peregrine.try_dispatch(
+                                        executable,
+                                        condor_prog,
+                                        self,
+                                    ) {
                                         crate::aviary::peregrine::DispatchOutcome::Hit(dk) => {
                                             peregrine_hit = Some(dk);
                                             aviary_actual_tier = crate::aviary::TIER_T2_PEREGRINE;
@@ -528,12 +554,11 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                                         }
                                         crate::aviary::peregrine::DispatchOutcome::Miss(fd) => fd,
                                     };
-                                    if let Some(sample) = executable.condor.peregrine.try_pgo_sample(
-                                        executable,
-                                        condor_prog,
-                                        self,
-                                        call_frames,
-                                    ) {
+                                    if let Some(sample) = executable
+                                        .condor
+                                        .peregrine
+                                        .try_pgo_sample(executable, condor_prog, self, call_frames)
+                                    {
                                         peregrine_sample = Some(sample);
                                         aviary_actual_tier = crate::aviary::TIER_PGO_SAMPLE;
                                         break 'execute;
@@ -602,6 +627,7 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                     }
                 }
 
+                #[cfg(feature = "parrot-interpreter")]
                 ExecutionMode::ParrotInterpreted => {
                     cfg_select! {
                         target_arch = "x86_64" => {
@@ -798,13 +824,14 @@ mod tests {
             fn get_remaining(&self) -> u64 {
                 todo!()
             }
-            fn active_mapping(&mut self) -> &mut MemoryMapping {
-                &mut self.0
+            fn active_mapping_ptr(&mut self) -> std::ptr::NonNull<MemoryMapping> {
+                std::ptr::NonNull::from(&mut self.0)
             }
         }
         let version = SBPFVersion::V4;
         let config = Config::default();
-        let mut context_object = DummyContextObject(MemoryMapping::new(0, &config, version));
+        let mut context_object =
+            DummyContextObject(MemoryMapping::empty_regions(0, &config, version));
         let env = super::EbpfVm::new(
             Arc::new(BuiltinProgram::new_mock()),
             version,

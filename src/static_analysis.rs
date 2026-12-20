@@ -134,7 +134,7 @@ impl ContextObject for DummyContextObject {
         0
     }
 
-    fn active_mapping(&mut self) -> &mut MemoryMapping {
+    fn active_mapping_ptr(&mut self) -> std::ptr::NonNull<MemoryMapping> {
         unreachable!(
             "DummyContextObject is only used in tests, and does not have an instance \
                         of MemoryMapping"

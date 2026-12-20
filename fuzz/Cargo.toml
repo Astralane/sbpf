@@ -14,7 +14,7 @@ libfuzzer-sys = "0.4"
 
 [dependencies.solana-sbpf]
 path = ".."
-features = ["fuzzer-not-safe-for-production", "dev-context-only-utils"]
+features = ["fuzzer-not-safe-for-production", "dev-context-only-utils", "parrot-interpreter"]
 
 # Prevent this from interfering with workspaces
 [workspace]

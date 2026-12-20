@@ -219,6 +219,7 @@ unsafe impl HostMemoryObject for HostBuffer {
 /// Memory region for bounds checking and address translation
 #[derive(Eq, PartialEq, Clone)]
 pub struct MemoryRegion {
+    gap_shift: Option<u8>,
     host: HostBuffer,
     /// start virtual address
     vm_addr: u64,
@@ -244,6 +245,7 @@ impl MemoryRegion {
     /// This region will be made available in the guest at `vm_addr`.
     fn new_internal(host: HostBuffer, vm_addr: u64) -> Self {
         MemoryRegion {
+            gap_shift: None,
             host,
             vm_addr,
             access_violation_handler_payload: None,
@@ -298,7 +300,18 @@ impl MemoryRegion {
 
     /// Returns the vm address space covered by this MemoryRegion
     pub fn vm_addr_range(&self) -> Range<u64> {
-        self.vm_addr..self.vm_addr.saturating_add(self.len() as u64)
+        let span = (self.len() as u64).saturating_mul(if self.gap_shift.is_some() { 2 } else { 1 });
+        self.vm_addr..self.vm_addr.saturating_add(span)
+    }
+
+    /// Construct an Agave stack with alternating data and guard pages.
+    pub fn new_gapped<HO: HostMemoryObject>(host: HO, vm_addr: u64, gap: u64) -> Self {
+        let mut region = Self::new(host, vm_addr);
+        if gap != 0 {
+            assert!(gap.is_power_of_two());
+            region.gap_shift = Some(gap.trailing_zeros() as u8);
+        }
+        region
     }
 
     /// Return the raw slice to the host memory that this memory region points at.
@@ -332,6 +345,17 @@ impl MemoryRegion {
         }
 
         let begin_offset = vm_addr.saturating_sub(self.vm_addr);
+        if let Some(shift) = self.gap_shift {
+            let gap = 1u64 << shift;
+            if begin_offset & gap != 0 {
+                return None;
+            }
+            let mask = gap.wrapping_sub(1);
+            let offset = ((begin_offset & !mask) >> 1) | (begin_offset & mask);
+            return self
+                .host
+                .get(offset as usize..offset.checked_add(len)? as usize);
+        }
         // On 64-bit hosts, the byte bound also proves that adding one cannot overflow.
         if cfg!(target_pointer_width = "64") && len == 1 {
             return if begin_offset < self.host.len() as u64 {
@@ -723,9 +747,13 @@ fn next_generation() -> u64 {
     })
 }
 
+/// Legacy Agave account copy-on-write callback.
+pub type AccessViolationHandler = Box<dyn Fn(&mut MemoryRegion, u64, AccessType, u64, u64)>;
+
 /// Maps virtual memory to host memory, finding regions with a slab-bucketed region index
 /// and a set-associative translation cache.
 pub struct MemoryMapping {
+    account_write_handler: Option<AccessViolationHandler>,
     initialized: bool,
     /// Executable sbpf_version
     sbpf_version: SBPFVersion,
@@ -755,6 +783,122 @@ impl fmt::Debug for MemoryMapping {
 }
 
 impl MemoryMapping {
+    /// # Safety
+    /// See [Self::from_regions]. The regions must remain valid until replaced.
+    pub unsafe fn new(
+        regions: Vec<MemoryRegion>,
+        config: &Config,
+        version: SBPFVersion,
+    ) -> Result<Self, EbpfError> {
+        unsafe { Self::from_regions(regions, config, version) }
+    }
+
+    /// # Safety
+    /// See [Self::from_regions]. The handler must preserve the region invariants.
+    pub unsafe fn new_with_access_violation_handler(
+        regions: Vec<MemoryRegion>,
+        config: &Config,
+        version: SBPFVersion,
+        handler: AccessViolationHandler,
+    ) -> Result<Self, EbpfError> {
+        let mut mapping = unsafe { Self::new_uninitialized(regions, config, version, handler) };
+        mapping.initialize()?;
+        Ok(mapping)
+    }
+
+    /// # Safety
+    /// See [Self::new_with_access_violation_handler]. Call initialize before use.
+    pub unsafe fn new_uninitialized(
+        regions: Vec<MemoryRegion>,
+        config: &Config,
+        version: SBPFVersion,
+        handler: AccessViolationHandler,
+    ) -> Self {
+        let mut mapping = Self::empty_regions(0, config, version);
+        mapping.regions = regions.into_boxed_slice();
+        mapping.initialized = false;
+        mapping.account_write_handler = Some(handler);
+        mapping
+    }
+
+    pub(crate) fn invoke_account_write_handler(
+        &self,
+        region: &mut MemoryRegion,
+        max_len: u64,
+        access: AccessType,
+        addr: u64,
+        len: u64,
+    ) {
+        if let Some(handler) = &self.account_write_handler {
+            handler(region, max_len, access, addr, len);
+        }
+    }
+
+    /// Retry denied accesses through Agave's account write handler.
+    #[inline(always)]
+    pub fn map_with_access_violation_handler(
+        &mut self,
+        access_type: AccessType,
+        vm_addr: u64,
+        len: u64,
+    ) -> StableResult<HostBuffer, EbpfError> {
+        debug_assert!(self.initialized);
+        match self.find_region(vm_addr) {
+            Some((_index, region))
+                if region.host_buffer().is_mutable() || access_type != AccessType::Store =>
+            {
+                if let Some(host_buffer) = region.vm_to_host_buffer(vm_addr, len) {
+                    return StableResult::Ok(host_buffer);
+                }
+            }
+            _ => (),
+        }
+        // The slow path is out of line, so that the code in there doesn't make the callers of the
+        // fast path save and restore registers they otherwise do not need to. Note, that a single
+        // call site for the cold path matters. Split it up and LLVM merges their results with the
+        // fast path's through the stack.
+        self.invoke_access_violation_handler_then_map(access_type, vm_addr, len)
+    }
+
+    // `#[cold]`, `#[inline(never)]` have been experimentally determined to improve mapping function
+    // throughput.
+    // In the future using a `rust-cold` calling convention would help this further.
+    #[cold]
+    #[inline(never)]
+    fn invoke_access_violation_handler_then_map(
+        &mut self,
+        access_type: AccessType,
+        vm_addr: u64,
+        len: u64,
+    ) -> StableResult<HostBuffer, EbpfError> {
+        let regions = self.get_regions();
+        let Some((region_index, region)) = self.find_region(vm_addr) else {
+            debug_assert!(self.find_region(vm_addr).is_none());
+            return StableResult::Err(self.generate_access_violation_for(
+                None,
+                access_type,
+                vm_addr,
+                len,
+            ));
+        };
+        let mut region = region.clone();
+        let max_len = regions
+            .get(region_index.saturating_add(1))
+            .map_or(u64::MAX, |next_region| next_region.vm_addr)
+            .saturating_sub(region.vm_addr);
+        self.invoke_account_write_handler(&mut region, max_len, access_type, vm_addr, len);
+        if region.host_buffer().is_mutable() || access_type != AccessType::Store {
+            if let Some(host_buffer) = region.vm_to_host_buffer(vm_addr, len) {
+                if let Err(err) = unsafe { self.replace_region(region_index, region) } {
+                    return StableResult::Err(err);
+                }
+                return StableResult::Ok(host_buffer);
+            }
+        }
+        // The handler did not change the region in the mapping, so the original one still applies.
+        let region = self.get_regions().get(region_index);
+        StableResult::Err(self.generate_access_violation_for(region, access_type, vm_addr, len))
+    }
     /// Offset to the word containing the pointer to `[MemoryRegion]`.
     #[cfg_attr(
         not(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64")),
@@ -792,13 +936,14 @@ impl MemoryMapping {
     /// Creates an initialized mapping of `len` empty regions.
     ///
     /// Each region is placed at the start of their corresponding aligned slot.
-    pub fn new(len: usize, config: &Config, sbpf_version: SBPFVersion) -> Self {
+    pub fn empty_regions(len: usize, config: &Config, sbpf_version: SBPFVersion) -> Self {
         debug_assert!(config.aligned_region_size.is_power_of_two());
         let virtual_address_bits = config.aligned_region_size.trailing_zeros();
         let regions = (0..len)
             .map(|index| MemoryRegion::new_empty((index as u64).wrapping_shl(virtual_address_bits)))
             .collect::<Box<[_]>>();
         let mut mapping = Self {
+            account_write_handler: None,
             initialized: true,
             sbpf_version,
             max_call_depth: config.max_call_depth as i64,
@@ -828,7 +973,7 @@ impl MemoryMapping {
         config: &Config,
         sbpf_version: SBPFVersion,
     ) -> Result<Self, EbpfError> {
-        let mut mapping = Self::new(regions.len(), config, sbpf_version);
+        let mut mapping = Self::empty_regions(regions.len(), config, sbpf_version);
         // SAFETY: contract delegated to caller.
         unsafe { mapping.get_regions_mut().clone_from_slice(&regions) }
         mapping.initialize()?;
@@ -882,6 +1027,9 @@ impl MemoryMapping {
         // Safety:
         // Same as in find_region()
         let region = unsafe { self.regions.get_unchecked(count - 1) };
+        if region.gap_shift.is_some() {
+            return None;
+        }
         let entry = MappingCacheEntry::new(region);
         entry.contains(vm_addr).then_some(entry)
     }
@@ -911,6 +1059,9 @@ impl MemoryMapping {
     #[inline(always)]
     fn find_region_and_cache(&self, vm_addr: u64) -> Option<&MemoryRegion> {
         let (_index, region) = self.find_region(vm_addr)?;
+        if region.gap_shift.is_some() {
+            return Some(region);
+        }
         let entry = MappingCacheEntry::new(region);
         if entry.contains(vm_addr) && entry.is_cacheable() {
             // Safety:
@@ -1309,10 +1460,14 @@ impl MemoryMapping {
         );
         let max_len = next_start(index).saturating_sub(vm_start);
         match region.host {
-            HostBuffer::Mutable(host) if region.vm_addr == vm_start => (
-                host.cast::<u8>().expose_provenance() as u64,
-                (host.len() as u64).min(max_len),
-            ),
+            HostBuffer::Mutable(host)
+                if region.vm_addr == vm_start && region.gap_shift.is_none() =>
+            {
+                (
+                    host.cast::<u8>().expose_provenance() as u64,
+                    (host.len() as u64).min(max_len),
+                )
+            }
             _ => NONE,
         }
     }
@@ -1723,8 +1878,14 @@ mod test {
             cache.insert(range.start, MappingCacheEntry::new(&region));
         }
         for (i, range) in ranges.iter().enumerate() {
-            assert_eq!(cache.find(range.start).map(|e| e.vm_addr), Some(range.start));
-            assert_eq!(cache.find(range.end - 1).map(|e| e.vm_addr), Some(range.start));
+            assert_eq!(
+                cache.find(range.start).map(|e| e.vm_addr),
+                Some(range.start)
+            );
+            assert_eq!(
+                cache.find(range.end - 1).map(|e| e.vm_addr),
+                Some(range.start)
+            );
             if i == 3 {
                 assert!(cache.find(range.end).is_none());
             }
@@ -1761,6 +1922,24 @@ mod test {
                 m.map(AccessType::Load, ebpf::MM_REGION_SIZE, 8),
                 "AccessViolation"
             );
+        }
+    }
+
+    #[test]
+    fn agave_stack_guard_pages_are_not_cached_as_contiguous() {
+        let mut stack = [0u8; 16];
+        stack[8] = 42;
+        let start = ebpf::MM_STACK_START;
+        let region = MemoryRegion::new_gapped(&raw mut stack[..], start, 8);
+        // SAFETY: the stack lives for the entire mapping.
+        let mut mapping =
+            unsafe { MemoryMapping::new(vec![region], &Config::default(), SBPFVersion::V0) }
+                .unwrap();
+        for _ in 0..2 {
+            assert_eq!(mapping.load_first_attempt::<u8>(start), Some(0));
+            assert_eq!(mapping.load_first_attempt::<u8>(start + 8), None);
+            assert_eq!(mapping.load_first_attempt::<u8>(start + 16), Some(42));
+            assert!(!mapping.store_first_attempt::<u8>(1, start + 8));
         }
     }
 

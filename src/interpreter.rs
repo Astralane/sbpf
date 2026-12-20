@@ -171,8 +171,11 @@ impl<'a, 'b, 'c, C: ContextObject> Interpreter<'a, 'b, 'c, C> {
 
         if !self.executable.get_sbpf_version().manual_stack_frame_bump() {
             // With fixed frames we start the new frame at the next fixed offset
+            let gap = config.enable_stack_frame_gaps
+                && self.executable.get_sbpf_version().stack_frame_gaps();
+            let stride = config.stack_frame_size << usize::from(gap);
             self.reg[ebpf::FRAME_PTR_REG] =
-                self.reg[ebpf::FRAME_PTR_REG].wrapping_add(config.stack_frame_size as u64);
+                self.reg[ebpf::FRAME_PTR_REG].wrapping_add(stride as u64);
         }
 
         true

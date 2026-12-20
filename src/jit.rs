@@ -61,6 +61,11 @@ impl<C: ContextObject> Executable<C> {
     /// and is only guaranteed to start returning the newly compiled `JitProgram` after this
     /// function returns.
     pub fn jit_compile(&self) -> Result<(), crate::error::EbpfError> {
+        self.parrot_compile()
+    }
+
+    /// Compile with the original Aviary JIT for comparison.
+    pub fn legacy_jit_compile(&self) -> Result<(), crate::error::EbpfError> {
         let jit = JitCompiler::<C>::new(self)?;
         let compiled = std::sync::Arc::new(jit.compile()?);
         let mut guard = self

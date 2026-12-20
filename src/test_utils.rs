@@ -49,7 +49,11 @@ impl Default for TestContextObject {
     fn default() -> Self {
         Self {
             remaining: 0,
-            memory_mapping: MemoryMapping::new(0, &Config::default(), SBPFVersion::Reserved),
+            memory_mapping: MemoryMapping::empty_regions(
+                0,
+                &Config::default(),
+                SBPFVersion::Reserved,
+            ),
             access_violation_handler: None,
         }
     }
@@ -64,8 +68,8 @@ impl ContextObject for TestContextObject {
         self.remaining
     }
 
-    fn active_mapping(&mut self) -> &mut MemoryMapping {
-        &mut self.memory_mapping
+    fn active_mapping_ptr(&mut self) -> std::ptr::NonNull<MemoryMapping> {
+        std::ptr::NonNull::from(&mut self.memory_mapping)
     }
 
     fn handle_access_violation(
@@ -431,7 +435,7 @@ macro_rules! test_interpreter_and_jit {
             let compilation_result = if parrot {
                 $executable.parrot_compile()
             } else {
-                $executable.jit_compile()
+                $executable.legacy_jit_compile()
             };
             use $crate::memory_region::HostBuffer;
             let mem = match host_buffer {
