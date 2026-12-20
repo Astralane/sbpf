@@ -14,7 +14,7 @@
 #![allow(clippy::ptr_as_ptr)]
 #![allow(missing_docs)]
 
-use super::peregrine;
+use super::{peregrine, CompilationPriority};
 
 use     crate::{
     ebpf,
@@ -174,54 +174,9 @@ pub fn set_compile_timeout_ms(timeout_ms: u64) {
     COMPILE_TIMEOUT_MS.store(timeout_ms, Ordering::Relaxed);
 }
 
-static FORCE_SLOW_MMU_FAST: AtomicBool = AtomicBool::new(false);
-
-#[inline(always)]
-fn force_slow_mmu() -> bool {
-    static FLAG: OnceLock<bool> = OnceLock::new();
-    *FLAG.get_or_init(|| {
-        let v = std::env::var("CONDOR_FORCE_SLOW_MMU").is_ok();
-        FORCE_SLOW_MMU_FAST.store(v, Ordering::Relaxed);
-        v
-    })
-}
-
-#[inline(always)]
-fn force_slow_mmu_fast() -> bool {
-    FORCE_SLOW_MMU_FAST.load(Ordering::Relaxed)
-}
-
-#[inline(always)]
-fn no_direct_stack_flag() -> bool {
-    static FLAG: OnceLock<bool> = OnceLock::new();
-    *FLAG.get_or_init(|| std::env::var("CONDOR_NO_DIRECT_STACK").is_ok())
-}
-
-#[inline(always)]
-fn profile_enabled() -> bool {
-    static FLAG: OnceLock<bool> = OnceLock::new();
-    *FLAG.get_or_init(|| std::env::var("CONDOR_PROFILE").is_ok())
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MmuMode {
-    FastccNoinline,
-    Auto,
-    InlineHint,
-    AlwaysInline,
-}
-
-#[inline(always)]
-fn mmu_mode() -> MmuMode {
-    static MODE: OnceLock<MmuMode> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("CONDOR_MMU_MODE").as_deref() {
-        Ok("fastcc") => MmuMode::FastccNoinline,
-        Ok("auto") => MmuMode::Auto,
-        Ok("hint") => MmuMode::InlineHint,
-        Ok("always") => MmuMode::AlwaysInline,
-        _ => MmuMode::FastccNoinline,
-    })
-}
+const fn force_slow_mmu() -> bool { false }
+const fn no_direct_stack_flag() -> bool { false }
+const fn profile_enabled() -> bool { false }
 
 static PROF_INVOKES: AtomicU64 = AtomicU64::new(0);
 static PROF_SETUP_NS: AtomicU64 = AtomicU64::new(0);
@@ -269,10 +224,6 @@ pub fn prof_print() {
         sc,
         sr,
     );
-}
-
-fn opt_level_from_env() -> String {
-    std::env::var("CONDOR_OPT_LEVEL").unwrap_or_else(|_| "O2".to_string())
 }
 
 fn llc_opt_flag(opt_level: &str) -> &'static str {
@@ -493,9 +444,7 @@ impl CondorSlot {
 
     /// Mark Tier-1 compilation as permanently failed for this executable.
     pub(crate) fn mark_failed(&self, exec_ptr: usize, err: &str) {
-        if std::env::var("CONDOR_DIAG").is_ok() {
-            eprintln!("[CONDOR] Tier 1 compile failed: {}", err);
-        }
+        eprintln!("[CONDOR] Tier 1 compile failed: {err}");
         if TELEMETRY_ENABLED.load(Ordering::Relaxed) {
             if let Ok(mut map) = telemetry_map().lock() {
                 if let Some(entry) = map.get_mut(&exec_ptr) {
@@ -604,6 +553,25 @@ impl CondorSlot {
         if cum_cu < effective_cu_thresh && calls < calls_thresh {
             return;
         }
+        Self::try_compile_condor(slot, executable, CompilationPriority::Adaptive);
+    }
+
+    /// Request background compilation without manufacturing execution demand.
+    pub fn precompile_condor<C: ContextObject>(executable: &Executable<C>) {
+        let config = super::config();
+        if config.condor_enabled && config.async_compile
+            && executable.get_compiled_program().is_some()
+        {
+            Self::try_compile_condor(&executable.condor, executable, CompilationPriority::Precompile);
+        }
+    }
+
+    fn try_compile_condor<C: ContextObject>(
+        slot: &Arc<Self>,
+        executable: &Executable<C>,
+        priority: CompilationPriority,
+    ) {
+        let exec_ptr = std::ptr::from_ref(executable) as usize;
 
         // Fast pre-check before taking CAS/snapshot: if code budget is temporarily full,
         // stay SLOT_COLD (NEVER permanently SLOT_FAILED!) and retry periodically as memory frees.
@@ -634,7 +602,7 @@ impl CondorSlot {
 
         let snapshot = ProgramSnapshot::from_executable(executable);
         if super::config().async_compile {
-            if !super::submit_tier1(exec_ptr, Arc::clone(slot), snapshot) {
+            if !super::submit_tier1(exec_ptr, Arc::clone(slot), snapshot, priority) {
                 // Queue temporarily full with strictly higher-ROI jobs — revert to COLD so we retry later.
                 super::release_t1_budget();
                 slot.counters.state.store(SLOT_COLD, Ordering::Release);
@@ -923,7 +891,7 @@ extern "C" fn condor_slow_load_trampoline<C: ContextObject>(
 ) -> SlowLoadRet {
     let ctx = unsafe { &mut *ctx_ptr };
     let mem = unsafe { &mut *ctx.memory_ptr.cast::<crate::memory_region::MemoryMapping>() };
-    let mru_arg = if (vaddr >> 32) == 4 && !force_slow_mmu_fast() {
+    let mru_arg = if (vaddr >> 32) == 4 && !force_slow_mmu() {
         Some(region4_as_words_mut(ctx))
     } else {
         None
@@ -1001,7 +969,7 @@ extern "C" fn condor_slow_store_trampoline<C: ContextObject>(
         return EXIT_EXCEEDED_MAX_INSNS;
     }
     let mem = unsafe { &mut *ctx.memory_ptr.cast::<crate::memory_region::MemoryMapping>() };
-    let mru_arg = if (vaddr >> 32) == 4 && !force_slow_mmu_fast() {
+    let mru_arg = if (vaddr >> 32) == 4 && !force_slow_mmu() {
         Some(region4_as_words_mut(ctx))
     } else {
         None
@@ -1895,7 +1863,7 @@ pub fn lift_snapshot(snapshot: &ProgramSnapshot) -> LiftedProgram {
         }
         cfgs.insert(fpc, cfg);
     }
-    if std::env::var("CONDOR_DIAG").is_ok() {
+    if profile_enabled() {
         let mut unique_bbs = BTreeSet::new();
         for cfg in cfgs.values() {
             for &b in &cfg.block_starts {
@@ -1950,20 +1918,7 @@ pub fn lift_snapshot(snapshot: &ProgramSnapshot) -> LiftedProgram {
         }
     }
 
-    let max_shards = std::env::var("CONDOR_SHARDS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or_else(|| {
-            let avail = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1);
-            if super::config().async_compile {
-                let workers = super::config().compile_threads.max(1);
-                (avail / (workers * 2)).clamp(2, 6)
-            } else {
-                avail.min(24)
-            }
-        });
+    let max_shards = super::config().max_compile_shards;
     let num_shards = if total_insns > 20_000 && cfgs.len() >= 16 && max_shards > 1 {
         (total_insns / 16_000).clamp(2, max_shards).min(cfgs.len())
     } else {
@@ -2690,13 +2645,7 @@ fn emit_ir_preamble(
     let has_arg10 = version.manual_stack_frame_bump();
     // In solana-sbpf 0.32.0, stack frame gaps have been removed across all SBPF versions.
     let has_v0_stack_gaps = false;
-    let mode = mmu_mode();
-    let mmu_attr = match mode {
-        MmuMode::FastccNoinline => "noinline",
-        MmuMode::Auto => "",
-        MmuMode::InlineHint => "inlinehint",
-        MmuMode::AlwaysInline => "alwaysinline",
-    };
+    let mmu_attr = "noinline";
 
     let _ = writeln!(ir, "; ModuleID = 'condor_sbpf'");
     let _ = writeln!(
@@ -4752,8 +4701,7 @@ pub fn compile_executable<C: ContextObject>(
 
 /// Compile a `ProgramSnapshot` using the configured optimization level (100% `Send + 'static`).
 pub fn compile_snapshot(snapshot: &ProgramSnapshot) -> Result<CondorCompiled, String> {
-    let opt_level = opt_level_from_env();
-    compile_snapshot_with_opt(snapshot, &opt_level)
+    compile_snapshot_with_opt(snapshot, "O2")
 }
 
 fn compile_snapshot_with_opt(
@@ -4761,13 +4709,7 @@ fn compile_snapshot_with_opt(
     opt_level: &str,
 ) -> Result<CondorCompiled, String> {
     let approx_insns = snapshot.text_bytes.len() / ebpf::INSN_SIZE;
-    if let Ok(max_s) = std::env::var("CONDOR_MAX_INSNS") {
-        if let Ok(max_n) = max_s.parse::<usize>() {
-            if approx_insns > max_n {
-                return Err(format!("skipped ({} insns > {})", approx_insns, max_n));
-            }
-        }
-    }
+
     let timeout = Duration::from_millis(COMPILE_TIMEOUT_MS.load(Ordering::Relaxed));
     let t_total = Instant::now();
 
@@ -4779,7 +4721,9 @@ fn compile_snapshot_with_opt(
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let temp_dir = std::env::temp_dir().join(format!("condor_{}_{}", pid, id));
-    fs::create_dir_all(&temp_dir).map_err(|e| format!("mkdir: {}", e))?;
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(&temp_dir)
+        .map_err(|e| format!("mkdir: {e}"))?;
 
     let cleanup_err = |e: String| {
         let _ = fs::remove_dir_all(&temp_dir);
@@ -4787,11 +4731,8 @@ fn compile_snapshot_with_opt(
     };
 
     let lib_so = temp_dir.join("out.so");
-    let pass_arg = std::env::var("CONDOR_OPT_PASSES")
-        .unwrap_or_else(|_| format!("-passes=default<{}>", opt_level));
-    let inline_thr: Option<String> = if let Ok(thr) = std::env::var("CONDOR_INLINE_THRESHOLD") {
-        Some(format!("-inline-threshold={}", thr))
-    } else if approx_insns > 50_000 {
+    let pass_arg = format!("-passes=default<{opt_level}>");
+    let inline_thr: Option<String> = if approx_insns > 50_000 {
         Some("-inline-threshold=100".to_string())
     } else {
         None
