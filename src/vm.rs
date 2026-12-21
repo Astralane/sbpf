@@ -526,8 +526,14 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                 }
 
                 ExecutionMode::Jit => {
-                    if executable.get_config().enable_stack_frame_gaps
-                        && executable.get_sbpf_version().stack_frame_gaps()
+                    // Condor's inline V0 translation expects 4 KiB frames and
+                    // an alternating writable stack in the canonical regions.
+                    let config = executable.get_config();
+                    if config.enable_stack_frame_gaps && executable.get_sbpf_version().stack_frame_gaps()
+                        && (config.stack_frame_size != 4096
+                            || self.registers[10] != ebpf::MM_STACK_START + 4096
+                            || !self.memory().get_regions().iter().take(5)
+                                .any(|region| region.is_agave_stack(config.stack_size())))
                     {
                         *mode = ExecutionMode::Interpreted;
                         continue 'execute;
@@ -589,6 +595,13 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                     };
                     #[cfg(target_arch = "x86_64")]
                     if compiled_program.parrot {
+                        // Explicit parrot_compile callers bypass jit_compile's baseline selection.
+                        if executable.get_config().enable_stack_frame_gaps
+                            && executable.get_sbpf_version().stack_frame_gaps()
+                        {
+                            *mode = ExecutionMode::Interpreted;
+                            continue 'execute;
+                        }
                         #[cfg(not(target_os = "windows"))]
                         {
                             aviary_actual_tier = crate::aviary::TIER_T0_PARROT;
@@ -599,7 +612,7 @@ impl<'a, C: ContextObject> EbpfVm<'a, C> {
                         all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64") => {
                             // JIT implements a fast path for memory accesses and it currently
                             // requires the first regions to be aligned.
-                            let aligned_len = executable.get_sbpf_version().aligned_memory_regions();
+                            let aligned_len = executable.jit_aligned_regions();
                             let regions = self.context().active_mapping().get_regions();
                             let Some(aligned_regions) = regions.get(..aligned_len) else {
                                 let error = EbpfError::InvalidMemoryRegion(regions.len());

@@ -41,7 +41,7 @@ use std::{
 
 /// Maximum number of canonical virtual address space buckets indexed by `vaddr >> 32` (0..5:
 /// rodata, bytecode, stack, heap, input0). Multi-region direct-mapped accounts miss bucket 4 and
-/// hit `MemoryMapping::cache` (16 sets x 4 ways) probed inline in LLVM IR.
+/// hit `MemoryMapping::cache` probed inline in LLVM IR.
 pub const CONDOR_MAX_REGIONS: usize = 5;
 
 /// Exit codes returned by compiled Condor functions.
@@ -666,7 +666,7 @@ pub struct CondorCtx {
     /// 0 (+0..160): Fast flat region table indexed by `vaddr >> 32` (slabs 0..5).
     /// In direct-mapped mode, `regions[4]` also acts as a dynamic MRU bucket-4 account cache.
     pub regions: [CondorRegion; CONDOR_MAX_REGIONS],
-    /// 1 (+160): Active `MemoryMapping` pointer for inline 16x4 cache probing & generation check.
+    /// 1 (+160): Active `MemoryMapping` pointer for inline cache probing & generation check.
     pub memory_ptr: *mut u8,
     /// 2 (+168): Remaining compute units (`cu_rem`).
     pub cu_rem: i64,
@@ -2368,7 +2368,7 @@ pub(crate) fn emit_condor_ctx_type_ir(ir: &mut String) {
     );
 }
 
-/// Shared LLVM IR miss helpers that probe `MemoryMapping::cache` (16 sets x 4 ways, 8 KiB chunks)
+/// Shared LLVM IR miss helpers that probe `MemoryMapping::cache` (8 KiB chunks)
 /// directly inline before falling back to the Rust slow-path trampoline.
 /// - Early-exits to `%slow` when an empty way (`eln == 0`) is encountered (since `MappingCache`
 ///   fills sets strictly front-to-back `0..3`), avoiding touching the 2nd cache line on cold maps.
@@ -2388,7 +2388,7 @@ pub(crate) fn emit_cache_probe_miss_helpers(ir: &mut String) {
     let off_host = CacheEntryLayout::HOST;
     let off_wr = CacheEntryLayout::WRITABLE;
 
-    // Load miss helpers: probe up to 4 ways of MemoryMapping::cache inline with early-empty exit
+    // Load miss helpers: probe MemoryMapping::cache inline with early-empty exit
     // and dynamic MRU `ctx.regions[4]` update on bucket-4 hits!
     for (w, lty) in [(1u8, "i8"), (2, "i16"), (4, "i32"), (8, "i64")] {
         let _ = writeln!(
@@ -2641,10 +2641,8 @@ fn emit_ir_preamble(
 ) {
     let text_vm_addr = snapshot.text_vm_addr;
     let version = snapshot.version;
-    let _config = &snapshot.config;
     let has_arg10 = version.manual_stack_frame_bump();
-    // In solana-sbpf 0.32.0, stack frame gaps have been removed across all SBPF versions.
-    let has_v0_stack_gaps = false;
+    let has_v0_stack_gaps = snapshot.config.enable_stack_frame_gaps && version.stack_frame_gaps();
     let mmu_attr = "noinline";
 
     let _ = writeln!(ir, "; ModuleID = 'condor_sbpf'");
@@ -2905,6 +2903,9 @@ pub(crate) fn emit_function(
     let stack_frame_size = config.stack_frame_size as u64;
     let stack_frame_bump: u64 = if version.manual_stack_frame_bump() {
         0
+    } else if config.enable_stack_frame_gaps && version.stack_frame_gaps() {
+        // Only virtual addresses skip guard pages; host frames remain contiguous.
+        stack_frame_size * 2
     } else {
         stack_frame_size
     };

@@ -304,6 +304,11 @@ impl MemoryRegion {
         self.vm_addr..self.vm_addr.saturating_add(span)
     }
 
+    pub(crate) fn is_agave_stack(&self, size: usize) -> bool {
+        self.vm_addr == ebpf::MM_STACK_START && self.gap_shift == Some(12)
+            && self.len() == size && self.host.is_mutable()
+    }
+
     /// Construct an Agave stack with alternating data and guard pages.
     pub fn new_gapped<HO: HostMemoryObject>(host: HO, vm_addr: u64, gap: u64) -> Self {
         let mut region = Self::new(host, vm_addr);
@@ -1797,8 +1802,9 @@ struct MappingCache {
 
 impl MappingCache {
     // both must be a power of two
-    const SETS: usize = 16;
-    const WAYS: usize = 4;
+    // Embedded in every invocation. Keep four entries, as in Agave 4.5.
+    const SETS: usize = 2;
+    const WAYS: usize = 2;
     // A chunk is 8 KiB. That is less than the distance between the data of two accounts (which
     // have 10 KiB of spare room for the data to grow into in between), but large enough for
     // a region to be accessed in few chunks, as it gets cached in the set of each one of them.

@@ -61,6 +61,11 @@ impl<C: ContextObject> Executable<C> {
     /// and is only guaranteed to start returning the newly compiled `JitProgram` after this
     /// function returns.
     pub fn jit_compile(&self) -> Result<(), crate::error::EbpfError> {
+        // Parrot's templates assume contiguous frames. Use the gap-aware
+        // baseline compiler until the optimized executable is available.
+        if self.get_config().enable_stack_frame_gaps && self.get_sbpf_version().stack_frame_gaps() {
+            return self.legacy_jit_compile();
+        }
         self.parrot_compile()
     }
 
@@ -1551,7 +1556,9 @@ impl<'a, C: ContextObject> JitCompiler<'a, C> {
         // Setup the frame pointer for the new frame. What we do depends on whether we're using dynamic or fixed frames.
         if !self.executable.get_sbpf_version().manual_stack_frame_bump() {
             // With fixed frames we start the new frame at the next fixed offset
-            self.emit_ins(X86Instruction::alu_immediate(OperandSize::S64, 0x81, 0, REGISTER_MAP[FRAME_PTR_REG], self.config.stack_frame_size as i64, None)); // REGISTER_MAP[FRAME_PTR_REG] += stack_frame_size;
+            let gaps = self.config.enable_stack_frame_gaps && self.executable.get_sbpf_version().stack_frame_gaps();
+            let stride = self.config.stack_frame_size << usize::from(gaps);
+            self.emit_ins(X86Instruction::alu_immediate(OperandSize::S64, 0x81, 0, REGISTER_MAP[FRAME_PTR_REG], stride as i64, None));
         }
         self.emit_ins(X86Instruction::return_near());
 
@@ -1703,7 +1710,7 @@ impl<'a, C: ContextObject> JitCompiler<'a, C> {
             self.emit_ins(X86Instruction::load(OperandSize::S64, REGISTER_PTR_TO_VM, REGISTER_MAP[0], X86IndirectAccess::Offset(self.slot_in_vm(RuntimeEnvironmentSlot::MemoryMapping)))); // R0 = &MemoryMapping
             self.emit_ins(X86Instruction::load(OperandSize::S64, REGISTER_MAP[0], REGISTER_MAP[0], X86IndirectAccess::Offset(MemoryMapping::REGIONS_OFFSET as i32))); // R0 = &MemoryMapping.regions[0]
             self.emit_ins(X86Instruction::load(OperandSize::S32, RSP, REGISTER_SCRATCH, X86IndirectAccess::OffsetIndexShift(12, RSP, 0))); // index = *(RSP+4) (upper 32 bits of vm address)
-            self.emit_ins(X86Instruction::cmp_immediate(OperandSize::S32, REGISTER_SCRATCH, self.executable.get_sbpf_version().aligned_memory_regions() as i64, None)); // index >= aligned_memory_regions
+            self.emit_ins(X86Instruction::cmp_immediate(OperandSize::S32, REGISTER_SCRATCH, self.executable.jit_aligned_regions() as i64, None));
             self.emit_ins(X86Instruction::conditional_jump_immediate(0x83, self.relative_to_anchor(ANCHOR_TRANSLATE_MEMORY_UNALIGNED_FALLBACK, 6)));
             self.emit_ins(X86Instruction::alu_immediate(OperandSize::S32, 0x6b, REGISTER_SCRATCH as u8, REGISTER_SCRATCH, std::mem::size_of::<MemoryRegion>() as i64, None)); // index *= std::mem::size_of::<MemoryRegion>()
             self.emit_ins(X86Instruction::alu(OperandSize::S64, 0x01, REGISTER_SCRATCH, REGISTER_MAP[0], None)); // R0 = &MemoryMapping.regions[index]

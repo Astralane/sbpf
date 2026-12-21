@@ -336,6 +336,18 @@ impl<C: ContextObject> Executable<C> {
         self.loader.get_config()
     }
 
+    // Agave 4.5 supplies a single read-only region and a discontinuous V0
+    // stack. Region numbers are not vector indices in that layout. Route
+    // baseline accesses through MemoryMapping instead of indexing by address.
+    #[cfg(all(feature = "jit", not(target_os = "windows"), target_arch = "x86_64"))]
+    pub(crate) fn jit_aligned_regions(&self) -> usize {
+        if self.get_config().enable_stack_frame_gaps && self.sbpf_version.stack_frame_gaps() {
+            0
+        } else {
+            self.sbpf_version.aligned_memory_regions()
+        }
+    }
+
     /// Get the executable sbpf_version
     pub fn get_sbpf_version(&self) -> SBPFVersion {
         self.sbpf_version

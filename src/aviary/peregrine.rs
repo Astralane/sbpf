@@ -1060,15 +1060,14 @@ impl PeregrineCompiled {
 
 fn emit_peregrine_preamble(
     ir: &mut String,
-    _snapshot: &ProgramSnapshot,
+    snapshot: &ProgramSnapshot,
     tier1: &CondorCompiled,
     trace: &PgoTrace,
 ) {
     let meta = &tier1.meta;
     let version = meta.version;
     let has_arg10 = version.manual_stack_frame_bump();
-    // In solana-sbpf 0.32.0, stack frame gaps have been removed across all SBPF versions.
-    let has_v0_stack_gaps = false;
+    let has_v0_stack_gaps = snapshot.config.enable_stack_frame_gaps && version.stack_frame_gaps();
 
     let _ = writeln!(ir, "; ModuleID = 'peregrine_tier2'");
     let _ = writeln!(
@@ -1601,7 +1600,7 @@ pub fn compile_peregrine_spec_from_snapshot(
     let mut ir = String::with_capacity(hot_fns_count * 4096 + 16384);
     emit_peregrine_preamble(&mut ir, snapshot, tier1, &trace);
 
-    let has_v0_stack_gaps = false;
+    let has_v0_stack_gaps = snapshot.config.enable_stack_frame_gaps && meta.version.stack_frame_gaps();
     let allow_input_mono = !guard.is_direct_mapped();
     let mut emit_ctx = PeregrineEmitCtx {
         hot_fns: trace.hot_fns.clone(),
