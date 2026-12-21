@@ -181,7 +181,7 @@ pub(crate) fn select_ab_tier() -> (u8, u8) {
                 c.set(s.wrapping_add(1));
                 s
             });
-            let target = cfg.ab_tiers[(seq % n) as usize];
+            let target = cfg.ab_tiers[(seq.checked_rem(n).expect("nonempty A/B tiers")) as usize];
             (target, target)
         }
         AviaryAbMode::Window => {
@@ -190,7 +190,7 @@ pub(crate) fn select_ab_tier() -> (u8, u8) {
                 .get()
                 .map(|t| t.elapsed().as_secs())
                 .unwrap_or(0);
-            let slot_idx = (elapsed / cfg.ab_window_secs) % n;
+            let slot_idx = elapsed.checked_div(cfg.ab_window_secs).and_then(|i| i.checked_rem(n)).expect("validated A/B schedule");
             let target = cfg.ab_tiers[slot_idx as usize];
             (target, target)
         }
@@ -291,7 +291,7 @@ pub(crate) fn try_claim_t1_budget() -> bool {
         }
         match T1_CLAIMED_COUNT.compare_exchange_weak(
             cur,
-            cur + 1,
+            cur.saturating_add(1),
             Ordering::AcqRel,
             Ordering::Relaxed,
         ) {

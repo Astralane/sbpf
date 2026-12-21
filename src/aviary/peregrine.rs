@@ -219,7 +219,7 @@ fn verify_stack_for_peregrine<C: ContextObject>(
     if vm.registers[10] != ebpf::MM_STACK_START.saturating_add(stack_frame_size) {
         return false;
     }
-    let stack_needed = (config.max_call_depth as u64) * stack_frame_size;
+    let stack_needed = (config.max_call_depth as u64).strict_mul(stack_frame_size);
     let regions = vm.memory().get_regions();
     // O(1) fast path: check the first 4 regions (bucket 2 stack is at index 1 in V0..V2 or 2 in V3).
     for r in &regions[..regions.len().min(4)] {
@@ -270,7 +270,7 @@ pub fn fast_extract_disc_from_vm<C: ContextObject>(vm: &mut EbpfVm<'_, C>) -> Op
                 r.len() > 0 && r2 >= range.start.saturating_add(8) && r2 <= range.end
             })
             .or_else(|| {
-                mem.find_region(r2 - 8).map(|(_, r)| r).filter(|r| {
+                mem.find_region(r2.strict_sub(8)).map(|(_, r)| r).filter(|r| {
                     let range = r.vm_addr_range();
                     r.len() > 0 && r2 >= range.start.saturating_add(8) && r2 <= range.end
                 })
@@ -283,20 +283,20 @@ pub fn fast_extract_disc_from_vm<C: ContextObject>(vm: &mut EbpfVm<'_, C>) -> Op
                 HostBuffer::Immutable(p) => p.cast::<u8>(),
             };
             let buf = unsafe { std::slice::from_raw_parts(ptr, rlen) };
-            let ix_off = (r2 - range.start) as usize;
-            let ix_len_off = ix_off - 8;
+            let ix_off = (r2.strict_sub(range.start)) as usize;
+            let ix_len_off = ix_off.strict_sub(8);
             let ix_data_len_u64 = read_u64_le(buf, ix_len_off);
-            if ix_data_len_u64 > (rlen - ix_off) as u64 {
+            if ix_data_len_u64 > (rlen.strict_sub(ix_off)) as u64 {
                 return None;
             }
             let ix_data_len = ix_data_len_u64 as usize;
             let mut disc8 = [0u8; 8];
             let copy_n = ix_data_len.min(8);
-            disc8[..copy_n].copy_from_slice(&buf[ix_off..ix_off + copy_n]);
+            disc8[..copy_n].copy_from_slice(&buf[ix_off..ix_off.strict_add(copy_n)]);
             return Some(FastDisc {
                 num_accounts: 0,
-                ix_len_off: (r2 - 8 - ebpf::MM_INPUT_START) as u32,
-                ix_data_off: (r2 - ebpf::MM_INPUT_START) as u32,
+                ix_len_off: (r2.strict_sub(8).strict_sub(ebpf::MM_INPUT_START)) as u32,
+                ix_data_off: (r2.strict_sub(ebpf::MM_INPUT_START)) as u32,
                 ix_data_len: ix_data_len as u32,
                 disc8,
             });
@@ -324,7 +324,7 @@ fn fast_dispatch_input_slice<'a, C: ContextObject>(
         if vm.registers[10] != ebpf::MM_STACK_START.saturating_add(stack_frame_size) {
             return None;
         }
-        (config.max_call_depth as u64) * stack_frame_size
+        (config.max_call_depth as u64).strict_mul(stack_frame_size)
     } else {
         0
     };
@@ -370,12 +370,12 @@ fn fast_dispatch_input_slice<'a, C: ContextObject>(
 
 #[inline(always)]
 fn read_u32_le(buf: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes(buf[off..off + 4].try_into().unwrap())
+    u32::from_le_bytes(buf[off..off.strict_add(4)].try_into().unwrap())
 }
 
 #[inline(always)]
 fn read_u64_le(buf: &[u8], off: usize) -> u64 {
-    u64::from_le_bytes(buf[off..off + 8].try_into().unwrap())
+    u64::from_le_bytes(buf[off..off.strict_add(8)].try_into().unwrap())
 }
 
 /// Ultra-fast discriminator extraction (~15 ns, zero owner copies, handles up to 255 accounts).
@@ -392,16 +392,16 @@ pub fn fast_extract_disc(buf: &[u8]) -> Option<FastDisc> {
     let num = num_u64 as usize;
     let mut cursor: usize = 8;
     for _ in 0..num {
-        if cursor + 8 > blen {
+        if cursor.strict_add(8) > blen {
             return None;
         }
         if buf[cursor] != NON_DUP_MARKER {
-            cursor += 8;
+            cursor = cursor.strict_add(8);
         } else {
-            if cursor + 88 > blen {
+            if cursor.strict_add(88) > blen {
                 return None;
             }
-            let data_len = read_u64_le(buf, cursor + 80);
+            let data_len = read_u64_le(buf, cursor.strict_add(80));
             let align_pad = data_len.wrapping_neg() & 7;
             let step = 88u64
                 .checked_add(data_len)?
@@ -415,7 +415,7 @@ pub fn fast_extract_disc(buf: &[u8]) -> Option<FastDisc> {
             cursor = next as usize;
         }
     }
-    if cursor + 8 > blen || cursor > u32::MAX as usize {
+    if cursor.strict_add(8) > blen || cursor > u32::MAX as usize {
         return None;
     }
     let ix_len_off = cursor as u32;
@@ -429,7 +429,7 @@ pub fn fast_extract_disc(buf: &[u8]) -> Option<FastDisc> {
     let ix_data_len = ix_data_len_u64 as usize;
     let mut disc8 = [0u8; 8];
     let copy_n = ix_data_len.min(8);
-    disc8[..copy_n].copy_from_slice(&buf[ix_data_off..ix_data_off + copy_n]);
+    disc8[..copy_n].copy_from_slice(&buf[ix_data_off..ix_data_off.strict_add(copy_n)]);
     Some(FastDisc {
         num_accounts: num as u8,
         ix_len_off,
@@ -454,24 +454,24 @@ pub fn parse_input_header(buf: &[u8]) -> Option<ParsedInput> {
     let mut cursor: usize = 8;
 
     for i in 0..num_accounts {
-        if cursor + 8 > blen {
+        if cursor.strict_add(8) > blen {
             return None;
         }
         let dup = buf[cursor];
         if dup != NON_DUP_MARKER {
-            if buf[cursor + 1..cursor + 8] != [0u8; 7] {
+            if buf[cursor.strict_add(1)..cursor.strict_add(8)] != [0u8; 7] {
                 return None;
             }
             if i < MAX_PEREGRINE_ACCOUNTS && cursor <= u32::MAX as usize {
                 accounts[i].hdr_off = cursor as u32;
                 accounts[i].dup = dup;
             }
-            cursor += 8;
+            cursor = cursor.strict_add(8);
         } else {
-            if cursor + 88 > blen {
+            if cursor.strict_add(88) > blen {
                 return None;
             }
-            let data_len = read_u64_le(buf, cursor + 80);
+            let data_len = read_u64_le(buf, cursor.strict_add(80));
             let align_pad = data_len.wrapping_neg() & 7;
             let data_span = data_len
                 .checked_add(MAX_PERMITTED_DATA_INCREASE)?
@@ -482,12 +482,12 @@ pub fn parse_input_header(buf: &[u8]) -> Option<ParsedInput> {
                 return None;
             }
             if i < MAX_PEREGRINE_ACCOUNTS {
-                let is_signer = buf[cursor + 1];
-                let is_writable = buf[cursor + 2];
-                let is_executable = buf[cursor + 3];
-                let pad4 = read_u32_le(buf, cursor + 4);
+                let is_signer = buf[cursor.strict_add(1)];
+                let is_writable = buf[cursor.strict_add(2)];
+                let is_executable = buf[cursor.strict_add(3)];
+                let pad4 = read_u32_le(buf, cursor.strict_add(4));
                 let mut owner = [0u8; 32];
-                owner.copy_from_slice(&buf[cursor + 40..cursor + 72]);
+                owner.copy_from_slice(&buf[cursor.strict_add(40)..cursor.strict_add(72)]);
                 let rent_off = rent_off_u64 as usize;
                 let rent_epoch = read_u64_le(buf, rent_off);
                 accounts[i] = ParsedAccount {
@@ -507,7 +507,7 @@ pub fn parse_input_header(buf: &[u8]) -> Option<ParsedInput> {
         }
     }
 
-    if cursor + 8 > blen || cursor > u32::MAX as usize {
+    if cursor.strict_add(8) > blen || cursor > u32::MAX as usize {
         return None;
     }
     let ix_len_off = cursor as u32;
@@ -522,11 +522,11 @@ pub fn parse_input_header(buf: &[u8]) -> Option<ParsedInput> {
     let ix_data_len = ix_data_len_u64 as usize;
     let mut disc8 = [0u8; 8];
     let copy_n = ix_data_len.min(8);
-    disc8[..copy_n].copy_from_slice(&buf[ix_data_off..ix_data_off + copy_n]);
+    disc8[..copy_n].copy_from_slice(&buf[ix_data_off..ix_data_off.strict_add(copy_n)]);
 
     let prog_id_off = prog_id_off_u64 as usize;
     let mut program_id = [0u8; 32];
-    program_id.copy_from_slice(&buf[prog_id_off..prog_id_off + 32]);
+    program_id.copy_from_slice(&buf[prog_id_off..prog_id_off.strict_add(32)]);
 
     Some(ParsedInput {
         input_region_len: blen,
@@ -624,7 +624,7 @@ impl GuardedAccount {
         {
             let mut o = [0u64; 4];
             for k in 0..4 {
-                o[k] = read_u64_le(&a0.owner, k * 8);
+                o[k] = read_u64_le(&a0.owner, k.strict_mul(8));
             }
             Some(o)
         } else {
@@ -962,11 +962,11 @@ impl PeregrineEmitCtx {
         if addr < self.ro_vm_start {
             return None;
         }
-        let off = (addr - self.ro_vm_start) as usize;
+        let off = (addr.strict_sub(self.ro_vm_start)) as usize;
         if off.checked_add(w)? > self.ro_bytes.len() {
             return None;
         }
-        let s = &self.ro_bytes[off..off + w];
+        let s = &self.ro_bytes[off..off.strict_add(w)];
         Some(match width {
             1 => s[0] as u64,
             2 => u16::from_le_bytes(s.try_into().unwrap()) as u64,
@@ -991,13 +991,13 @@ impl PeregrineEmitCtx {
         }
         let max_v = t.max(nt);
         let scale = if max_v > 1_000_000 {
-            (max_v / 1_000_000) + 1
+            (max_v / 1_000_000).strict_add(1)
         } else {
             1
         };
-        let wt = ((t / scale).max(1)) as u32;
-        let wnt = ((nt / scale).max(1)) as u32;
-        let id = 200 + self.prof_nodes.len();
+        let wt = ((t.strict_div(scale)).max(1)) as u32;
+        let wnt = ((nt.strict_div(scale)).max(1)) as u32;
+        let id = self.prof_nodes.len().strict_add(200);
         self.prof_nodes.push((wt, wnt));
         Some(id)
     }
@@ -1107,7 +1107,7 @@ fn emit_peregrine_preamble(
             let _ = writeln!(ir, "b_stk:");
             let _ = writeln!(ir, "  %soff = and i64 %vaddr, 4294967295");
             let _ = writeln!(ir, "  %sf = and i64 %soff, 8191");
-            let _ = writeln!(ir, "  %ngap = icmp ule i64 %sf, {}", 4096u64 - (w as u64));
+            let _ = writeln!(ir, "  %ngap = icmp ule i64 %sf, {}", 4096u64.strict_sub(w as u64));
             let _ = writeln!(ir, "  %sp = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 0, i64 2");
             let _ = writeln!(ir, "  %p_slr = getelementptr inbounds %CondorRegion, ptr %sp, i32 0, i32 1");
             let _ = writeln!(ir, "  %slr = load i64, ptr %p_slr, align 8");
@@ -1144,7 +1144,7 @@ fn emit_peregrine_preamble(
         if w == 1 {
             let _ = writeln!(ir, "  %ok = icmp ult i64 %off, %lr");
         } else {
-            let _ = writeln!(ir, "  %lim = call i64 @llvm.usub.sat.i64(i64 %lr, i64 {})", w - 1);
+            let _ = writeln!(ir, "  %lim = call i64 @llvm.usub.sat.i64(i64 %lr, i64 {})", w.strict_sub(1));
             let _ = writeln!(ir, "  %ok = icmp ult i64 %off, %lim");
         }
         let _ = writeln!(ir, "  br i1 %ok, label %hit, label %miss, !prof !1");
@@ -1187,7 +1187,7 @@ fn emit_peregrine_preamble(
             let _ = writeln!(ir, "b_stk:");
             let _ = writeln!(ir, "  %soff = and i64 %vaddr, 4294967295");
             let _ = writeln!(ir, "  %sf = and i64 %soff, 8191");
-            let _ = writeln!(ir, "  %ngap = icmp ule i64 %sf, {}", 4096u64 - (w as u64));
+            let _ = writeln!(ir, "  %ngap = icmp ule i64 %sf, {}", 4096u64.strict_sub(w as u64));
             let _ = writeln!(ir, "  %sp = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 0, i64 2");
             let _ = writeln!(ir, "  %p_slw = getelementptr inbounds %CondorRegion, ptr %sp, i32 0, i32 2");
             let _ = writeln!(ir, "  %slw = load i64, ptr %p_slw, align 8");
@@ -1222,7 +1222,7 @@ fn emit_peregrine_preamble(
         if w == 1 {
             let _ = writeln!(ir, "  %ok = icmp ult i64 %off, %lw");
         } else {
-            let _ = writeln!(ir, "  %lim = call i64 @llvm.usub.sat.i64(i64 %lw, i64 {})", w - 1);
+            let _ = writeln!(ir, "  %lim = call i64 @llvm.usub.sat.i64(i64 %lw, i64 {})", w.strict_sub(1));
             let _ = writeln!(ir, "  %ok = icmp ult i64 %off, %lim");
         }
         let _ = writeln!(ir, "  br i1 %ok, label %hit, label %miss, !prof !1");
@@ -1309,7 +1309,7 @@ fn emit_peregrine_preamble(
 
 fn emit_assume_u64(ir: &mut String, inp_var: &str, off: usize, val: u64, id: &mut usize) {
     let i = *id;
-    *id += 1;
+    *id = id.strict_add(1);
     let _ = writeln!(
         ir,
         "  %ap_{} = getelementptr inbounds i8, ptr {}, i64 {}",
@@ -1329,7 +1329,7 @@ fn emit_assume_bytes(ir: &mut String, inp_var: &str, off: usize, bytes: &[u8], i
         0 => {}
         1 => {
             let i = *id;
-            *id += 1;
+            *id = id.strict_add(1);
             let _ = writeln!(
                 ir,
                 "  %ap_{} = getelementptr inbounds i8, ptr {}, i64 {}",
@@ -1345,7 +1345,7 @@ fn emit_assume_bytes(ir: &mut String, inp_var: &str, off: usize, bytes: &[u8], i
         }
         4 => {
             let i = *id;
-            *id += 1;
+            *id = id.strict_add(1);
             let v = u32::from_le_bytes(bytes.try_into().unwrap());
             let _ = writeln!(
                 ir,
@@ -1366,7 +1366,7 @@ fn emit_assume_bytes(ir: &mut String, inp_var: &str, off: usize, bytes: &[u8], i
         }
         _ => {
             for (k, &b) in bytes.iter().enumerate() {
-                emit_assume_bytes(ir, inp_var, off + k, &[b], id);
+                emit_assume_bytes(ir, inp_var, off.strict_add(k), &[b], id);
             }
         }
     }
@@ -1388,7 +1388,7 @@ fn emit_assume_guarded_accounts(
         if a.dup == NON_DUP_MARKER {
             if let Some(owner) = &a.owner_u64 {
                 for k in 0..4 {
-                    emit_assume_u64(ir, inp_var, off + 40 + k * 8, owner[k], id);
+                    emit_assume_u64(ir, inp_var, off.strict_add(40).strict_add(8usize.strict_mul(k)), owner[k], id);
                 }
             }
             emit_assume_u64(ir, inp_var, off + 80, a.data_len, id);
@@ -1415,7 +1415,7 @@ fn emit_assume_tail(
         emit_assume_u64(
             ir,
             inp_var,
-            tail.prog_id_off as usize + k * 8,
+            (tail.prog_id_off as usize).strict_add(8usize.strict_mul(k)),
             tail.program_id_u64[k],
             id,
         );
@@ -1458,7 +1458,7 @@ fn emit_peregrine_entry(
 
     // For fixed-frame versions (V0/V3/V4), dispatch verified bucket 2 has >= max_call_depth * frame_size
     if !has_arg10 {
-        let stk_min = (config.max_call_depth as u64) * (config.stack_frame_size as u64);
+        let stk_min = (config.max_call_depth as u64).strict_mul(config.stack_frame_size as u64);
         let _ = writeln!(ir, "  %r2p = getelementptr inbounds %CondorCtx, ptr %ctx, i32 0, i32 0, i64 2");
         let _ = writeln!(ir, "  %p_r2lr = getelementptr inbounds %CondorRegion, ptr %r2p, i32 0, i32 1");
         let _ = writeln!(ir, "  %r2lr = load i64, ptr %p_r2lr, align 8, !alias.scope !10, !noalias !20, !invariant.load !30");
@@ -1561,7 +1561,7 @@ fn emit_peregrine_metadata(ir: &mut String, prof_nodes: &[(u32, u32)]) {
         let _ = writeln!(
             ir,
             "!{} = !{{!\"branch_weights\", i32 {}, i32 {}}}",
-            200 + i,
+            200usize.strict_add(i),
             wt,
             wnt
         );
@@ -1597,7 +1597,7 @@ pub fn compile_peregrine_spec_from_snapshot(
     let t_total = Instant::now();
     let timeout = Duration::from_millis(COMPILE_TIMEOUT_MS.load(Ordering::Relaxed));
 
-    let mut ir = String::with_capacity(hot_fns_count * 4096 + 16384);
+    let mut ir = String::with_capacity(hot_fns_count.strict_mul(4096).strict_add(16384));
     emit_peregrine_preamble(&mut ir, snapshot, tier1, &trace);
 
     let has_v0_stack_gaps = snapshot.config.enable_stack_frame_gaps && meta.version.stack_frame_gaps();
@@ -1846,10 +1846,10 @@ struct FeedbackState {
 impl FeedbackState {
     fn record(&mut self, fd: &FastDisc, cu: u64, weight: u64) {
         let w_cu = cu.saturating_mul(weight);
-        self.tier1_calls += weight;
-        self.tier1_cu += w_cu;
+        self.tier1_calls = self.tier1_calls.saturating_add(weight);
+        self.tier1_cu = self.tier1_cu.saturating_add(w_cu);
         if fd.ix_data_len == 0 {
-            self.disc0_calls += weight;
+            self.disc0_calls = self.disc0_calls.saturating_add(weight);
         } else {
             let b0 = fd.disc8[0];
             let mut d4 = [0u8; 4];
@@ -1866,25 +1866,25 @@ impl FeedbackState {
         }
         let k1 = DiscKey::from_raw(1, fd.ix_data_len, fd.disc8);
         let e = self.by_disc1.entry(k1).or_default();
-        e.0 += weight;
-        e.1 += w_cu;
+        e.0 = e.0.saturating_add(weight);
+        e.1 = e.1.saturating_add(w_cu);
 
         let k4 = DiscKey::from_raw(4, fd.ix_data_len, fd.disc8);
         let e = self.by_disc4.entry(k4).or_default();
-        e.0 += weight;
-        e.1 += w_cu;
+        e.0 = e.0.saturating_add(weight);
+        e.1 = e.1.saturating_add(w_cu);
 
         let k8 = DiscKey::from_raw(8, fd.ix_data_len, fd.disc8);
         let e = self.by_disc8.entry(k8).or_default();
-        e.0 += weight;
-        e.1 += w_cu;
+        e.0 = e.0.saturating_add(weight);
+        e.1 = e.1.saturating_add(w_cu);
     }
 
     fn infer_width(&self) -> u8 {
         if self.tier1_calls == 0 {
             return 1;
         }
-        if self.disc0_calls * 2 >= self.tier1_calls {
+        if self.disc0_calls.saturating_mul(2) >= self.tier1_calls {
             return 0;
         }
         let mut top1_cu = 0u64;
@@ -1898,14 +1898,14 @@ impl FeedbackState {
         let n8 = self.disc1_to_8.get(&top1_b0).map(|s| s.len()).unwrap_or(0);
         if n8 > 0 && n8 <= 4 {
             let top8_cu = self.by_disc8.values().map(|v| v.1).max().unwrap_or(0);
-            if top8_cu * 2 >= top1_cu {
+            if top8_cu.saturating_mul(2) >= top1_cu {
                 return 8;
             }
         }
         let n4 = self.disc1_to_4.get(&top1_b0).map(|s| s.len()).unwrap_or(0);
         if n4 > 0 && n4 <= 4 {
             let top4_cu = self.by_disc4.values().map(|v| v.1).max().unwrap_or(0);
-            if top4_cu * 2 >= top1_cu {
+            if top4_cu.saturating_mul(2) >= top1_cu {
                 return 4;
             }
         }
@@ -1936,7 +1936,7 @@ impl FeedbackState {
             if calls >= (min_calls / 2).max(8)
                 && cu >= cand_thresh
                 && cu >= calls.saturating_mul(min_avg_cu)
-                && cu * 100 >= self.tier1_cu * 4
+                && cu.saturating_mul(100) >= self.tier1_cu.saturating_mul(4)
             {
                 if best.map_or(true, |(_, bcu)| cu > bcu) {
                     best = Some((k, cu));
@@ -2233,10 +2233,10 @@ impl PeregrineSlot {
                     if let Some(insn) = insns.get(pc).and_then(|x| *x) {
                         if is_cond_jmp(insn.op, version) {
                             let e = trace.branch_counts.entry(pc).or_default();
-                            if next_pc == pc + insn.slots {
-                                e.1 += 1;
+                            if next_pc == pc.strict_add(insn.slots) {
+                                e.1 = e.1.saturating_add(1);
                             } else {
-                                e.0 += 1;
+                                e.0 = e.0.saturating_add(1);
                             }
                         }
                     }
@@ -2260,7 +2260,7 @@ impl PeregrineSlot {
         let flush = TL_T2_TEL.with(|cell| {
             let (ep, dk, cnt, sum_cu) = cell.get();
             if (ep == exec_ptr && dk == disc) || cnt == 0 {
-                let nc = cnt + 1;
+                let nc = cnt.saturating_add(1);
                 let ncu = sum_cu.wrapping_add(cu);
                 if nc >= 64 {
                     cell.set((exec_ptr, disc, 0, 0));
@@ -2281,8 +2281,8 @@ impl PeregrineSlot {
         };
         for spec in &table.specs {
             if spec.guard.disc == disc {
-                let h = spec.hit_stats.0.0.fetch_add(dc, Ordering::Relaxed) + dc;
-                let hcu = spec.hit_stats.0.1.fetch_add(dcu, Ordering::Relaxed) + dcu;
+                let h = spec.hit_stats.0.0.fetch_add(dc, Ordering::Relaxed).wrapping_add(dc);
+                let hcu = spec.hit_stats.0.1.fetch_add(dcu, Ordering::Relaxed).wrapping_add(dcu);
                 if let Ok(mut vec) = peregrine_telemetry_map().try_lock() {
                     for e in vec.iter_mut() {
                         if e.executable_ptr == exec_ptr && e.disc == disc {
@@ -2414,7 +2414,7 @@ impl PeregrineSlot {
                 return;
             };
             sess.trace.merge_from(&trace);
-            sess.sample_count += 1;
+            sess.sample_count = sess.sample_count.saturating_add(1);
             if let Some(p) = parsed {
                 sess.samples.push(p);
             } else {
@@ -2495,7 +2495,7 @@ fn build_invariant_guard(disc: DiscKey, samples: &[ParsedInput]) -> PeregrineGua
     let fixed_tail = if all_same_tail {
         let mut program_id_u64 = [0u64; 4];
         for k in 0..4 {
-            program_id_u64[k] = read_u64_le(&first.program_id, k * 8);
+            program_id_u64[k] = read_u64_le(&first.program_id, 8usize.strict_mul(k));
         }
         Some(FixedTail {
             ix_len_off: first.ix_len_off,
@@ -2681,15 +2681,15 @@ pub fn record_shape_sample(exec_ptr: usize, parsed: Option<&ParsedInput>, cu: u6
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let prof = map.entry(exec_ptr).or_default();
-    prof.total_calls += 1;
-    prof.total_cu += cu;
+    prof.total_calls = prof.total_calls.saturating_add(1);
+    prof.total_cu = prof.total_cu.saturating_add(cu);
     let Some(p) = parsed else {
-        prof.unparsed_calls += 1;
+        prof.unparsed_calls = prof.unparsed_calls.saturating_add(1);
         return;
     };
     prof.program_id = p.program_id;
     if p.ix_data_len == 0 {
-        prof.disc0_calls += 1;
+        prof.disc0_calls = prof.disc0_calls.saturating_add(1);
     } else {
         let b0 = p.disc8[0];
         let mut d4 = [0u8; 4];
@@ -2706,30 +2706,30 @@ pub fn record_shape_sample(exec_ptr: usize, parsed: Option<&ParsedInput>, cu: u6
     }
     let k1 = (if p.ix_data_len > 0 { 1 } else { 0 }, p.disc8[0]);
     let e = prof.by_disc1.entry(k1).or_default();
-    e.0 += 1;
-    e.1 += cu;
+    e.0 = e.0.saturating_add(1);
+    e.1 = e.1.saturating_add(cu);
     let w4 = p.ix_data_len.min(4) as u8;
     let mut d4 = [0u8; 4];
     d4[..w4 as usize].copy_from_slice(&p.disc8[..w4 as usize]);
     let e = prof.by_disc4.entry((w4, d4)).or_default();
-    e.0 += 1;
-    e.1 += cu;
+    e.0 = e.0.saturating_add(1);
+    e.1 = e.1.saturating_add(cu);
     let w8 = p.ix_data_len.min(8) as u8;
     let e = prof.by_disc8.entry((w8, p.disc8)).or_default();
-    e.0 += 1;
-    e.1 += cu;
+    e.0 = e.0.saturating_add(1);
+    e.1 = e.1.saturating_add(cu);
     let e = prof.exact_1.entry(make_exact_key(p, 1)).or_default();
-    e.0 += 1;
-    e.1 += cu;
+    e.0 = e.0.saturating_add(1);
+    e.1 = e.1.saturating_add(cu);
     let e = prof.exact_8.entry(make_exact_key(p, 8)).or_default();
-    e.0 += 1;
-    e.1 += cu;
+    e.0 = e.0.saturating_add(1);
+    e.1 = e.1.saturating_add(cu);
     let e = prof.relaxed_1.entry(make_relaxed_key(p, 1)).or_default();
-    e.0 += 1;
-    e.1 += cu;
+    e.0 = e.0.saturating_add(1);
+    e.1 = e.1.saturating_add(cu);
     let e = prof.relaxed_8.entry(make_relaxed_key(p, 8)).or_default();
-    e.0 += 1;
-    e.1 += cu;
+    e.0 = e.0.saturating_add(1);
+    e.1 = e.1.saturating_add(cu);
 }
 
 fn infer_disc_width_prof(prof: &ProgramShapeProfile) -> u8 {
@@ -2737,7 +2737,7 @@ fn infer_disc_width_prof(prof: &ProgramShapeProfile) -> u8 {
         return 1;
     }
     let parsed_calls = prof.total_calls.saturating_sub(prof.unparsed_calls).max(1);
-    if prof.disc0_calls * 2 >= parsed_calls {
+    if prof.disc0_calls.saturating_mul(2) >= parsed_calls {
         return 0;
     }
     let mut top1_cu = 0u64;
@@ -2751,14 +2751,14 @@ fn infer_disc_width_prof(prof: &ProgramShapeProfile) -> u8 {
     let n8 = prof.disc1_to_disc8.get(&top1_b0).map(|s| s.len()).unwrap_or(0);
     if n8 > 0 && n8 <= 4 {
         let top8_cu = prof.by_disc8.values().map(|v| v.1).max().unwrap_or(0);
-        if top8_cu * 2 >= top1_cu {
+        if top8_cu.saturating_mul(2) >= top1_cu {
             return 8;
         }
     }
     let n4 = prof.disc1_to_disc4.get(&top1_b0).map(|s| s.len()).unwrap_or(0);
     if n4 > 0 && n4 <= 4 {
         let top4_cu = prof.by_disc4.values().map(|v| v.1).max().unwrap_or(0);
-        if top4_cu * 2 >= top1_cu {
+        if top4_cu.saturating_mul(2) >= top1_cu {
             return 4;
         }
     }
@@ -2830,9 +2830,9 @@ pub fn print_shape_report() {
         let (rl1, rln) = top_k_cu_pct(relax_map, prof.total_cu, 1);
         let (rl4, _) = top_k_cu_pct(relax_map, prof.total_cu, 4);
         let (rl8, _) = top_k_cu_pct(relax_map, prof.total_cu, 8);
-        grand_cu += prof.total_cu;
-        grand_ex4 += (prof.total_cu as f64 * ex4 / 100.0) as u64;
-        grand_d4 += (prof.total_cu as f64 * d4 / 100.0) as u64;
+        grand_cu = grand_cu.saturating_add(prof.total_cu);
+        grand_ex4 = grand_ex4.saturating_add((prof.total_cu as f64 * ex4 / 100.0) as u64);
+        grand_d4 = grand_d4.saturating_add((prof.total_cu as f64 * d4 / 100.0) as u64);
         let pid_hex: String = prof.program_id[..4]
             .iter()
             .map(|b| format!("{:02x}", b))
