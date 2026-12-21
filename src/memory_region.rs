@@ -1803,8 +1803,8 @@ struct MappingCache {
 impl MappingCache {
     // both must be a power of two
     // Embedded in every invocation. Keep four entries, as in Agave 4.5.
-    const SETS: usize = 2;
-    const WAYS: usize = 2;
+    const SETS: usize = 1;
+    const WAYS: usize = 4;
     // A chunk is 8 KiB. That is less than the distance between the data of two accounts (which
     // have 10 KiB of spare room for the data to grow into in between), but large enough for
     // a region to be accessed in few chunks, as it gets cached in the set of each one of them.
@@ -1819,7 +1819,7 @@ impl MappingCache {
 
     #[inline(always)]
     fn set_index(vm_addr: u64) -> usize {
-        (vm_addr >> Self::CHUNK_SHIFT) as usize % Self::SETS
+        (vm_addr >> Self::CHUNK_SHIFT) as usize & (Self::SETS - 1)
     }
 
     /// Returns the entry of the region which contains `vm_addr`.
